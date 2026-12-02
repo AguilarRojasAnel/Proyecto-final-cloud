@@ -27,7 +27,7 @@ Desplegamos la aplicación en Minikube desde Google Cloud Shell. Creamos un nodo
 
 *Imágenes de referencia de Online Boutique, proyecto de Google Cloud.*
 
-## 3. Arquitectura de infraestructura (HLD)
+## 3. Arquitectura de infraestructura 
 
 ![Infraestructura](docs/arquitectura/01-infraestructura.png)
 
@@ -58,7 +58,7 @@ Desplegamos la aplicación en Minikube desde Google Cloud Shell. Creamos un nodo
 
 Podemos consultar los puertos con `kubectl get svc -n default`. En el caso de emailservice, el Service recibe las conexiones por el puerto 5000 y las dirige al puerto 8080 del contenedor.
 
-## 5. Diseño técnico (LLD)
+## 5. Diseño técnico 
 
 | Dominio | Implementación |
 |---|---|
