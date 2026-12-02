@@ -1,3 +1,4 @@
+
 #!/usr/bin/env bash
 
 set -Eeuo pipefail
@@ -16,6 +17,7 @@ NODE_CPUS="${NODE_CPUS:-2}"
 NODE_MEMORY="${NODE_MEMORY:-1800}"
 K8S_VERSION="v1.35.1"
 MONITORING_CHART_VERSION="${MONITORING_CHART_VERSION:-94.4.0}"
+MIN_DISK_MB="${MIN_DISK_MB:-5120}"
 
 LOG_DIR="logs"
 
@@ -31,6 +33,22 @@ section() {
     echo "$1"
     echo "Fecha: $(date)"
     echo "=================================================="
+}
+
+check_disk() {
+
+    local available
+
+    available=$(df -Pm / | awk 'NR==2 {print $4}')
+
+    df -h /
+
+    if [ "$available" -lt "$MIN_DISK_MB" ]; then
+        echo "ERROR: Espacio insuficiente en disco."
+        echo "Disponible: ${available} MiB"
+        echo "Mínimo configurado: ${MIN_DISK_MB} MiB"
+        return 1
+    fi
 }
 
 # ==================================================
@@ -69,24 +87,13 @@ echo "Procesadores disponibles:"
 nproc
 
 echo "Almacenamiento disponible:"
-df -h
-
-# Validación preventiva de almacenamiento
-
-AVAILABLE_DISK_MB=$(df -Pm / | awk 'NR==2 {print $4}')
-
-if [ "$AVAILABLE_DISK_MB" -lt 5120 ]; then
-
-    echo "ADVERTENCIA: Menos de 5 GB disponibles en disco."
-    echo "La descarga de imágenes podría fallar."
-
-fi
+check_disk
 
 # ==================================================
 # 2. CREACIÓN DEL CLÚSTER MINIKUBE
 # ==================================================
 
-section "2. APROVISIONANDO MINIKUBE"
+section "2. APROVISIONANDO MINIKUBE - DOS NODOS"
 
 minikube start \
     -p "$PROFILE" \
@@ -98,23 +105,21 @@ minikube start \
     --cni=calico \
     --kubernetes-version="$K8S_VERSION"
 
-echo "Esperando disponibilidad de los nodos"
+echo "Esperando disponibilidad de los nodos:"
 
 k wait \
     --for=condition=Ready \
     node --all \
     --timeout=600s
 
-# Validar que existan exactamente dos nodos
-
 CURRENT_NODES=$(k get nodes --no-headers | wc -l)
 
 if [ "$CURRENT_NODES" -ne "$NODE_COUNT" ]; then
 
-    echo "ERROR: Se esperaban $NODE_COUNT nodos."
+    echo "ERROR: Se esperaban exactamente dos nodos."
     echo "Nodos encontrados: $CURRENT_NODES"
 
-    k get nodes
+    k get nodes -o wide
 
     exit 1
 
@@ -124,9 +129,7 @@ fi
 # 3. CONFIGURACIÓN DE LOS NODOS
 # ==================================================
 
-section "3. CONFIGURANDO CONTROL PLANE Y WORKER"
-
-# Configurar el único nodo Worker
+section "3. CONFIGURANDO CONTROL PLANE Y UN WORKER"
 
 k label node minikube-m02 \
     node-role.kubernetes.io/worker= \
@@ -151,15 +154,11 @@ echo "Validando nodos:"
 
 k get nodes -o wide
 
-echo "Validando componentes del sistema:"
-
-k get pods -n kube-system -o wide
-
 echo "Validando Calico:"
 
 k rollout status daemonset/calico-node \
     -n kube-system \
-    --timeout=300s
+    --timeout=600s
 
 echo "Validando CoreDNS:"
 
@@ -167,106 +166,10 @@ k rollout status deployment/coredns \
     -n kube-system \
     --timeout=300s
 
-# ==================================================
-# 4. DESPLIEGUE DE ONLINE BOUTIQUE
-# ==================================================
-
-section "4. DESPLEGANDO ONLINE BOUTIQUE"
-
-k apply -n default -f release/deploy.yaml
-
-echo "Esperando disponibilidad de los microservicios"
-
-k wait \
-    -n default \
-    --for=condition=Available \
-    deployment --all \
-    --timeout=900s
-
-echo "Validando deployments:"
-
-k get deployments -n default
-
-echo "Validando pods:"
-
-k get pods -n default -o wide
-
-echo "Validando servicios:"
-
-k get svc -n default
+k get pods -n kube-system -o wide
 
 # ==================================================
-# 5. INSTALACIÓN DE METRICS SERVER
-# ==================================================
-
-section "5. HABILITANDO METRICS SERVER"
-
-minikube -p "$PROFILE" addons enable metrics-server
-
-k rollout status deployment/metrics-server \
-    -n kube-system \
-    --timeout=300s
-
-k wait \
-    --for=condition=Available \
-    apiservice/v1beta1.metrics.k8s.io \
-    --timeout=300s
-
-echo "Metrics Server instalado correctamente"
-
-k get apiservice v1beta1.metrics.k8s.io
-
-k top nodes || true
-
-# ==================================================
-# 6. INSTALACIÓN DE PROMETHEUS Y GRAFANA
-# ==================================================
-
-section "6. INSTALANDO PROMETHEUS Y GRAFANA"
-
-echo "Validando espacio disponible antes de instalar"
-
-df -h /
-
-helm repo add prometheus-community \
-    https://prometheus-community.github.io/helm-charts \
-    --force-update
-
-helm repo update
-
-helm upgrade --install monitoring \
-    prometheus-community/kube-prometheus-stack \
-    --kube-context "$PROFILE" \
-    --namespace monitoring \
-    --create-namespace \
-    --version "$MONITORING_CHART_VERSION" \
-    -f monitoring/values.yaml \
-    --wait \
-    --timeout 20m
-
-echo "Validando Grafana:"
-
-k rollout status deployment/monitoring-grafana \
-    -n monitoring \
-    --timeout=600s
-
-echo "Validando Prometheus:"
-
-k wait \
-    -n monitoring \
-    --for=condition=Ready \
-    pod \
-    -l app.kubernetes.io/name=prometheus \
-    --timeout=600s
-
-echo "Validando componentes de monitoreo:"
-
-k get pods -n monitoring -o wide
-
-k get svc -n monitoring
-
-# ==================================================
-# 7. FUNCIÓN PARA PORT-FORWARD
+# 4. FUNCIÓN PARA PORT-FORWARD
 # ==================================================
 
 start_forward() {
@@ -282,7 +185,7 @@ start_forward() {
     echo ""
     echo "Configurando acceso a $name"
 
-    # Detener port-forward anterior del mismo servicio
+    # Detener port-forward anterior
 
     if [ -f "$pid_file" ]; then
 
@@ -325,8 +228,6 @@ start_forward() {
 
     sleep 3
 
-    # Validar proceso
-
     if kill -0 "$new_pid" 2>/dev/null; then
 
         echo "$name iniciado correctamente"
@@ -343,22 +244,117 @@ start_forward() {
         return 1
 
     fi
-
 }
 
 # ==================================================
-# 8. EXPOSICIÓN DE LAS APLICACIONES
+# 5. DESPLIEGUE DE ONLINE BOUTIQUE
 # ==================================================
 
-section "8. HABILITANDO PORT-FORWARD"
+section "5. DESPLEGANDO ONLINE BOUTIQUE"
 
-# Online Boutique
+k apply -n default -f release/deploy.yaml
+
+echo "Esperando disponibilidad de los microservicios:"
+
+k wait \
+    -n default \
+    --for=condition=Available \
+    deployment --all \
+    --timeout=900s
+
+echo "Validando deployments:"
+
+k get deployments -n default
+
+echo "Validando pods:"
+
+k get pods -n default -o wide
+
+echo "Validando servicios:"
+
+k get svc -n default
+
+# Habilitar acceso al frontend
 
 start_forward \
     frontend \
     default \
     frontend \
     8080:80
+
+# ==================================================
+# 6. INSTALACIÓN DE METRICS SERVER
+# ==================================================
+
+section "6. HABILITANDO METRICS SERVER"
+
+minikube -p "$PROFILE" addons enable metrics-server
+
+k rollout status deployment/metrics-server \
+    -n kube-system \
+    --timeout=300s
+
+k wait \
+    --for=condition=Available \
+    apiservice/v1beta1.metrics.k8s.io \
+    --timeout=300s
+
+echo "Metrics Server instalado correctamente"
+
+k get apiservice v1beta1.metrics.k8s.io
+
+k top nodes || true
+
+# ==================================================
+# 7. INSTALACIÓN DE PROMETHEUS Y GRAFANA
+# ==================================================
+
+section "7. INSTALANDO PROMETHEUS Y GRAFANA"
+
+echo "Validando almacenamiento disponible:"
+
+check_disk
+
+helm repo add prometheus-community \
+    https://prometheus-community.github.io/helm-charts \
+    --force-update
+
+helm repo update
+
+helm upgrade --install monitoring \
+    prometheus-community/kube-prometheus-stack \
+    --kube-context "$PROFILE" \
+    --namespace monitoring \
+    --create-namespace \
+    --version "$MONITORING_CHART_VERSION" \
+    -f monitoring/values.yaml \
+    --wait \
+    --timeout 20m
+
+echo "Validando Grafana:"
+
+k rollout status deployment/monitoring-grafana \
+    -n monitoring \
+    --timeout=600s
+
+echo "Validando Prometheus:"
+
+k wait \
+    -n monitoring \
+    --for=condition=Ready \
+    pod \
+    -l app.kubernetes.io/name=prometheus \
+    --timeout=600s
+
+k get pods -n monitoring -o wide
+
+k get svc -n monitoring
+
+# ==================================================
+# 8. EXPOSICIÓN DEL MONITOREO
+# ==================================================
+
+section "8. HABILITANDO ACCESO AL MONITOREO"
 
 # Grafana
 
@@ -392,7 +388,7 @@ for port in 8080 3000 9090; do
         --retry 5 \
         --retry-delay 3 \
         --retry-connrefused \
-        --max-time 10 \
+        --max-time 15 \
         --write-out "Puerto $port - HTTP %{http_code}\n" \
         "http://127.0.0.1:$port"
 
