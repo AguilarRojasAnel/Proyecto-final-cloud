@@ -282,22 +282,8 @@ minikube delete
 
 La arquitectura objetivo es una propuesta, no una implementación realizada. Requiere evaluación de costos, seguridad, compatibilidad y requisitos de disponibilidad.
 
-## 15. Estructura sugerida del repositorio
 
-```text
-online-boutique/
-├── README.md
-├── k8s/
-│   └── kubernetes-manifests.yaml
-├── docs/
-│   ├── arquitectura/          # Diagramas SVG
-│   └── evidencias/
-└── .gitignore
-```
-
-Agregar como evidencias capturas de los tres nodos Ready, Pods de Calico, Deployments disponibles, acceso al frontend, carrito y checkout. No incluir tokens, credenciales ni archivos kubeconfig en Git. Esta estructura es una recomendación; este README no incluye los manifiestos descargados ni capturas reales.
-
-## 16. Referencias
+## 15. Referencias
 
 - [Google Online Boutique v0.10.7](https://github.com/GoogleCloudPlatform/microservices-demo/tree/v0.10.7)
 - [Minikube: clúster multinodo](https://minikube.sigs.k8s.io/docs/tutorials/multi_node/)
@@ -306,6 +292,6 @@ Agregar como evidencias capturas de los tres nodos Ready, Pods de Calico, Deploy
 - [Google Cloud Shell](https://cloud.google.com/shell/docs)
 - [Calico](https://docs.tigera.io/calico/latest/about/)
 
-## 17. Conclusión
+## 16. Conclusión
 
 La solución demuestra el despliegue y la operación de una aplicación cloud-native distribuida mediante Kubernetes multinodo, incluyendo conectividad, descubrimiento de servicios, acceso web y recuperación de contenedores. Su valor es académico y experimental; una implementación productiva requiere infraestructura persistente, dominios de fallo independientes, seguridad, observabilidad y continuidad operativa formalmente diseñadas.
