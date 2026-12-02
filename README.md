@@ -18,17 +18,17 @@ El alcance es una prueba de concepto (PoC) académica. No se utiliza GKE ni se g
 - Habilitar conectividad multinodo mediante Calico y descubrimiento mediante CoreDNS.
 - Exponer el frontend mediante port-forward y Cloud Shell Web Preview.
 - Validar el estado, distribución y recuperación de workloads.
-- Documentar decisiones, restricciones y una posible evolución hacia GKE.
+- Documentar restricciones y una posible evolución hacia GKE.
 
 ## 3. Arquitectura de infraestructura (HLD)
 
-![Infraestructura](docs/arquitectura/01-infraestructura.svg)
+![Infraestructura](docs/arquitectura/01-infraestructura.png)
 
 **Figura 1.** Vista de despliegue (HLD). Los nodos son contenedores de una misma VM; la distribución de Pods es referencial. Las líneas discontinuas representan relaciones de administración; los bloques de Workers muestran una distribución referencial. El acceso mediante port-forward selecciona un Pod del frontend y no constituye un balanceador. Calico y kube-proxy también se ejecutan en el Control Plane, aunque se omiten allí para simplificar la vista.
 
 ## 4. Arquitectura de aplicaciones
 
-![Microservicios](docs/arquitectura/02-microservicios.svg)
+![Microservicios](docs/arquitectura/02-microservicios.png)
 
 **Figura 2.** Vista lógica por dominios funcionales. Las flechas entre microservicios representan llamadas gRPC mediante Services y DNS interno. Cada microservicio se ejecuta como un Deployment independiente; el generador de carga no forma parte del flujo de negocio del usuario.
 
@@ -74,7 +74,7 @@ Los puertos se basan en los manifiestos estándar; confirmar los valores efectiv
 
 ### 5.1 Vista de conectividad y descubrimiento de servicios
 
-![Networking](docs/arquitectura/03-networking.svg)
+![Networking](docs/arquitectura/03-networking.png)
 
 **Figura 3.** Flujo lógico de resolución DNS y comunicación interna. La red Calico permite conectividad entre nodos; no se presupone que existan políticas restrictivas implementadas.
 
@@ -158,9 +158,9 @@ Desde otra terminal:
 curl -I http://127.0.0.1:8080
 ```
 
-![Flujo acceso](docs/arquitectura/04-flujo-acceso.svg)
+![Flujo acceso](docs/arquitectura/04-flujo-acceso.png)
 
-**Figura 4.** Flujo horizontal de acceso y procesamiento de una solicitud de carrito. Las líneas discontinuas representan respuestas.
+**Figura 4.** Flujo horizontal de acceso y procesamiento de una solicitud de carrito. Las flechas representan el sentido de las solicitudes.
 
 El acceso es temporal, autenticado por Cloud Shell y dependiente de la sesión. No es una publicación pública permanente. Detener el túnel con `Ctrl+C`.
 
@@ -250,19 +250,7 @@ minikube delete
 - Logs y eventos mediante kubectl; no se ha implementado una plataforma centralizada de observabilidad.
 - No se afirma cifrado mTLS interno, gestión externa de secretos, respaldo de Redis o alta disponibilidad productiva.
 
-## 13. Decisiones arquitectónicas (ADR)
-
-| ID | Decisión | Justificación | Compromiso |
-|---|---|---|---|
-| ADR-001 | Microservicios | Separación de responsabilidades | Mayor complejidad operativa |
-| ADR-002 | Kubernetes | Orquestación declarativa | Requiere administración de plataforma |
-| ADR-003 | Minikube multinodo | Laboratorio reproducible | Una sola VM física/lógica subyacente |
-| ADR-004 | Calico | Red multinodo y soporte de políticas | Consumo adicional de recursos |
-| ADR-005 | gRPC | Contratos de comunicación internos | Depuración especializada |
-| ADR-006 | Redis | Gestión rápida del carrito | Durabilidad no confirmada |
-| ADR-007 | Port-forward | Acceso sin balanceador externo | Temporal, sin balanceo permanente |
-
-## 14. Evolución propuesta (TO-BE)
+## 13. Evolución propuesta (TO-BE)
 
 | Capacidad | AS-IS: laboratorio | TO-BE: propuesta productiva |
 |---|---|---|
@@ -276,12 +264,26 @@ minikube delete
 | Secretos | Según manifiestos | Secret Manager e integración segura |
 | IaC | Comandos y YAML | Terraform y GitOps |
 
-![Arquitectura objetivo](docs/arquitectura/05-arquitectura-objetivo.svg)
+![Arquitectura objetivo](docs/arquitectura/05-arquitectura-objetivo.png)
 
-**Figura 5.** Vista conceptual TO-BE. Las dos zonas ilustran la distribución de cargas; el número efectivo de zonas, réplicas y servicios se determinará en el diseño productivo. Los componentes mostrados no han sido aprovisionados en el laboratorio.
+**Figura 5.** Vista conceptual TO-BE. Las zonas ilustran la distribución de cargas; el número efectivo de zonas, réplicas y servicios se determinará en el diseño productivo. Los componentes mostrados no han sido aprovisionados en el laboratorio.
 
 La arquitectura objetivo es una propuesta, no una implementación realizada. Requiere evaluación de costos, seguridad, compatibilidad y requisitos de disponibilidad.
 
+## 14. Estructura sugerida del repositorio
+
+```text
+online-boutique/
+├── README.md
+├── k8s/
+│   └── kubernetes-manifests.yaml
+├── docs/
+│   ├── arquitectura/          # Diagramas PNG y SVG
+│   └── evidencias/
+└── .gitignore
+```
+
+Agregar como evidencias capturas de los tres nodos Ready, Pods de Calico, Deployments disponibles, acceso al frontend, carrito y checkout. No incluir tokens, credenciales ni archivos kubeconfig en Git. Esta estructura es una recomendación; este README no incluye los manifiestos descargados ni capturas reales.
 
 ## 15. Referencias
 
