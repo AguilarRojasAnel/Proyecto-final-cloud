@@ -7,9 +7,9 @@ Diseño e implementación de una arquitectura distribuida de microservicios sobr
 
 ## 1. Descripción del proyecto
 
-Para el proyecto final del curso de Servicios Cloud elegimos Online Boutique, una tienda virtual de código abierto desarrollada por Google. La aplicación permite consultar productos, agregarlos al carrito y simular una compra. Nos interesó trabajar con ella porque sus funciones están separadas en microservicios y podemos observar cómo se comunican dentro de Kubernetes.
+Elegimos Online Boutique, una tienda virtual de código abierto desarrollada por Google. La aplicación permite consultar productos, agregarlos al carrito y simular una compra. Cada función de la tienda está separada en un microservicio, lo que nos permite trabajar con varios servicios dentro de Kubernetes y revisar cómo se comunican entre ellos.
 
-El despliegue se realizó con Minikube en Google Cloud Shell. Trabajamos con tres nodos para distribuir los servicios y realizar pruebas sin tener que contratar un clúster GKE. Se trata de un ambiente de laboratorio, no de una tienda en producción.
+Desplegamos la aplicación en Minikube desde Google Cloud Shell. Creamos un nodo de control y dos Workers para distribuir los servicios y hacer pruebas sin asumir el costo de un clúster GKE.
 
 ## 2. Objetivos
 
@@ -31,13 +31,13 @@ El despliegue se realizó con Minikube en Google Cloud Shell. Trabajamos con tre
 
 ![Infraestructura](docs/arquitectura/01-infraestructura.png)
 
-**Figura 1.** Los tres nodos de Minikube se ejecutan como contenedores en una misma VM. El nodo de control administra el clúster y los Workers alojan las aplicaciones. La ubicación de los Pods en el diagrama es referencial. El port-forward conecta con un Pod del frontend; no funciona como balanceador de carga.
+**Figura 1.** Los tres nodos se ejecutan como contenedores Docker dentro de la misma máquina virtual de Cloud Shell. El Control Plane administra el clúster y los Workers ejecutan los microservicios. La distribución de Pods puede cambiar según el scheduler. Para acceder al frontend usamos port-forward, que conecta con un solo Pod.
 
 ## 4. Arquitectura de aplicaciones
 
 ![Microservicios](docs/arquitectura/02-microservicios.png)
 
-**Figura 2.** Los servicios se comunican principalmente mediante gRPC. El frontend recibe las solicitudes de los usuarios y el generador de carga permite simular visitas a la tienda.
+**Figura 2.** El usuario ingresa por el frontend, que consulta los demás microservicios mediante gRPC. El loadgenerator simula visitas y operaciones dentro de la tienda.
 
 ### 4.1 Componentes funcionales
 
@@ -54,9 +54,9 @@ El despliegue se realizó con Minikube en Google Cloud Shell. Trabajamos con tre
 | recommendationservice | Recomendaciones | 8080 |
 | shippingservice | Cálculo y simulación de envíos | 50051 |
 | redis-cart | Datos del carrito | 6379 |
-| loadgenerator | Tráfico sintético | No requiere Service |
+| loadgenerator | Generación de tráfico de prueba | No requiere Service |
 
-Los puertos de la tabla corresponden a la configuración estándar de Online Boutique. Se pueden comprobar con `kubectl get svc -n default`. Emailservice recibe las solicitudes del Service en el puerto 5000 y escucha en el 8080 dentro del contenedor.
+Podemos consultar los puertos con `kubectl get svc -n default`. En el caso de emailservice, el Service recibe las conexiones por el puerto 5000 y las dirige al puerto 8080 del contenedor.
 
 ## 5. Diseño técnico (LLD)
 
@@ -73,28 +73,28 @@ Los puertos de la tabla corresponden a la configuración estándar de Online Bou
 | DNS interno | CoreDNS |
 | Red de servicios | kube-proxy / Services |
 | Namespace de aplicación | default |
-| Workloads | 12 Deployments de referencia |
+| Workloads | 12 Deployments |
 | Health checks | Liveness y Readiness Probes |
 | Identidad de workloads | ServiceAccounts |
 | Acceso | Web Preview + port-forward TCP 8080 |
-| Almacenamiento | Redis en memoria; almacenamiento efímero de laboratorio |
+| Almacenamiento | Redis en memoria con almacenamiento efímero |
 
 ### 5.1 Vista de conectividad y descubrimiento de servicios
 
 ![Networking](docs/arquitectura/03-networking.png)
 
-**Figura 3.** Calico permite la comunicación entre Pods de distintos nodos y CoreDNS resuelve los nombres de los Services. Las políticas de red restrictivas no forman parte de la configuración comprobada.
+**Figura 3.** Usamos Calico para conectar los Pods de los distintos nodos y CoreDNS para que los servicios puedan comunicarse por nombre. No hemos validado reglas de NetworkPolicy que restrinjan estas conexiones.
 
-### 5.2 Dimensionamiento de cómputo y almacenamiento (Unidad 1)
+### 5.2 Recursos de CPU, memoria y almacenamiento
 
-Para dimensionar el laboratorio tomamos como referencia 2 vCPU y 1800 MiB de RAM por nodo, lo que da un total nominal de 6 vCPU y 5400 MiB. Como los tres nodos comparten la VM de Cloud Shell, estos recursos no son independientes. Antes de aumentar las réplicas debemos revisar la capacidad disponible y el consumo de los Pods. Consideramos un margen de 20 % como referencia para las pruebas.
+La configuración que usamos como referencia para crear Minikube es de 2 vCPU y 1800 MiB de RAM por nodo. En total son 6 vCPU y 5400 MiB configurados, pero los tres nodos comparten los recursos de Cloud Shell. Por eso, antes de aumentar las réplicas revisamos la memoria y CPU disponibles en la máquina. Para las pruebas consideramos dejar un 20 % de recursos libres.
 
 | Recurso | Criterio de diseño | Validación |
 |---|---|---|
-| CPU | Requests por contenedor y capacidad para picos; 2 vCPU nominales por nodo | `kubectl top nodes` y `kubectl top pods` |
-| RAM | 1800 MiB nominales por nodo; revisar límites y reinicios | Métricas y eventos OOMKilled |
+| CPU | Requests por contenedor y capacidad para picos; 2 vCPU por nodo como referencia | `kubectl top nodes` y `kubectl top pods` |
+| RAM | 1800 MiB por nodo como referencia; revisar límites y reinicios | Métricas y eventos OOMKilled |
 | Disco | Imágenes, logs y datos temporales; almacenamiento efímero de Redis | `df -h`, `kubectl get pv,pvc` |
-| Red | Tráfico HTTP externo y gRPC interno; estimación inicial de laboratorio | Prueba de carga y métricas de red |
+| Red | Tráfico HTTP externo y gRPC interno; estimación de tráfico | Prueba de carga y métricas de red |
 
 ```bash
 free -h
@@ -106,7 +106,7 @@ kubectl get pods -n default -o custom-columns='POD:.metadata.name,CPU_REQ:.spec.
 
 ### 5.3 Estimación de tráfico de red
 
-Para estimar el tráfico tomamos como ejemplo 10 usuarios conectados al mismo tiempo, con dos solicitudes HTTP por segundo y una respuesta promedio de 50 KiB. No incluimos el tráfico gRPC interno ni la sobrecarga de TLS en este cálculo.
+Para calcular el tráfico usamos tres escenarios de 5, 10 y 20 usuarios. Suponemos que cada usuario realiza dos solicitudes HTTP por segundo y que cada respuesta pesa 50 KiB en promedio. El cálculo solo considera las respuestas HTTP, sin sumar el tráfico gRPC interno ni TLS.
 
 | Escenario | Usuarios | Solicitudes/s | Tráfico de respuestas | Volumen en 1 hora |
 |---|---:|---:|---:|---:|
@@ -114,25 +114,25 @@ Para estimar el tráfico tomamos como ejemplo 10 usuarios conectados al mismo ti
 | Referencia | 10 | 20 | 8.192 Mbps | 3.43 GiB |
 | Pico | 20 | 40 | 16.384 Mbps | 6.87 GiB |
 
-Fórmula: Mbps = solicitudes/s × bytes por respuesta × 8 / 1 000 000. Estos valores son estimados; para conocer el tráfico real podemos realizar una prueba con el generador de carga y comparar los resultados con métricas de red.
+Fórmula: Mbps = solicitudes/s × bytes por respuesta × 8 / 1 000 000. Los resultados son estimaciones. Para comprobarlos podemos generar tráfico con loadgenerator y medir el uso de la red.
 
 ### 5.4 Modelo de servicio cloud y estrategia de virtualización
 
-Elegimos Google Cloud Shell porque nos permite trabajar con Kubernetes sin contratar máquinas virtuales dedicadas ni pagar por un clúster GKE para las pruebas del curso. Google administra la VM y nosotros configuramos Minikube, Docker y los servicios de la aplicación. El modelo se aproxima a IaaS autogestionado para fines académicos, aunque Cloud Shell no es una VM IaaS contratada directamente. Tampoco estamos utilizando una nube híbrida.
+Elegimos Minikube en Google Cloud Shell principalmente por el costo y la facilidad para levantar el clúster. Google administra la máquina virtual de Cloud Shell, mientras que nosotros configuramos Docker, Kubernetes y el despliegue de la aplicación. La forma de administrar Kubernetes es similar a un modelo IaaS, aunque no contratamos una VM de Compute Engine ni un servicio administrado como GKE. No utilizamos una nube híbrida.
 
-Minikube nos permite practicar con los mismos tipos de recursos de Kubernetes que podríamos usar en GKE. La principal limitación es que los tres nodos dependen de una sola VM, por lo que una falla de esa máquina afectaría a todo el clúster.
+Con Minikube podemos utilizar los mismos manifiestos de Kubernetes que usaríamos en GKE. La diferencia es que los tres nodos dependen de una sola máquina virtual. Si esa máquina falla, se afecta todo el clúster.
 
 ### 5.5 Estado de la aplicación y estrategia de persistencia
 
-La tienda necesita recordar los productos que el usuario agrega al carrito. Para ello utiliza Redis, que mantiene el estado de la compra entre solicitudes. Por otro lado, los microservicios de negocio son principalmente stateless y pueden recrearse o aumentar sus réplicas sin guardar los datos del carrito dentro de sus propios contenedores.
+Redis guarda los productos que el usuario agrega al carrito. Los demás microservicios son principalmente stateless, ya que no necesitan guardar los datos del carrito en sus propios contenedores. Esto permite recrear los Pods o aumentar sus réplicas sin depender de los datos locales de cada instancia.
 
 | Capa | Tipo | Estrategia |
 |---|---|---|
 | Frontend y servicios de negocio | Principalmente stateless | Réplicas independientes y Services |
-| Redis Cart | Stateful | Una instancia; almacenamiento efímero, sin PVC requerido para la demo |
+| Redis Cart | Stateful | Una instancia con almacenamiento efímero, sin PVC |
 | Manifiestos y documentación | Configuración declarativa | GitHub y archivos en HOME |
 
-El almacenamiento temporal de Redis no garantiza conservación tras reemplazar el Pod. Para comprobar el estado real:
+Para revisar cómo está configurado el almacenamiento de Redis:
 
 ```bash
 kubectl get deployment redis-cart -o yaml
@@ -141,9 +141,9 @@ kubectl exec deployment/redis-cart -- redis-cli CONFIG GET save
 kubectl exec deployment/redis-cart -- redis-cli CONFIG GET appendonly
 ```
 
-Para este proyecto decidimos mantener Redis con almacenamiento efímero porque solo manejamos datos de prueba. El volumen `emptyDir` del manifiesto estándar existe mientras exista el Pod, por lo que al recrearlo se pueden perder los productos del carrito. Redis es stateful por los datos que administra, aunque se despliegue mediante un Deployment y no un StatefulSet.
+Mantenemos Redis con almacenamiento efímero porque los datos del carrito son temporales y no necesitamos conservarlos después de las pruebas. El volumen `emptyDir` del manifiesto estándar se elimina junto con el Pod, por lo que podemos perder los productos guardados si Kubernetes lo reemplaza. Redis es un servicio stateful, aunque está desplegado como Deployment y no como StatefulSet.
 
-Si la tienda tuviera clientes reales, sería necesario evaluar un PVC, persistencia RDB/AOF, replicación y respaldos externos. Para las pruebas actuales no hemos implementado almacenamiento cloud permanente. Un StatefulSet por sí solo tampoco asegura la persistencia ni replica los datos.
+Por ahora no utilizamos almacenamiento cloud permanente. Si necesitáramos conservar los carritos, tendríamos que configurar un PVC y la persistencia de Redis mediante RDB o AOF, además de evaluar la replicación y los backups. Cambiar a StatefulSet no sería suficiente por sí solo.
 
 ## 6. Prerrequisitos
 
@@ -168,7 +168,7 @@ sudo install minikube-linux-amd64 /usr/local/bin/minikube
 minikube version
 ```
 
-Para reproducibilidad estricta, fijar también la versión de Minikube utilizada en el laboratorio.
+Podemos guardar la versión de Minikube utilizada para repetir el despliegue con la misma configuración.
 
 ## 7. Aprovisionamiento del clúster
 
@@ -182,7 +182,7 @@ minikube start \
   --kubernetes-version=v1.35.1
 ```
 
-La configuración de CPU y memoria es una referencia por nodo, no una garantía de capacidad disponible en Cloud Shell. Los nodos comparten los recursos de una sola VM. Verificar y ajustar según el entorno.
+Ajustamos la CPU y memoria según los recursos disponibles en Cloud Shell, ya que los tres nodos comparten la misma máquina virtual.
 
 ```bash
 kubectl config current-context
@@ -195,11 +195,11 @@ kubectl get daemonsets -A
 kubectl wait --for=condition=Ready node --all --timeout=300s
 ```
 
-El taint evita nuevas asignaciones de aplicaciones sin toleration al Control Plane; no desaloja los Pods existentes.
+Con el taint `NoSchedule` evitamos que se asignen nuevos Pods de aplicación al Control Plane si no tienen la toleration correspondiente. Los Pods que ya se están ejecutando no se eliminan.
 
 ## 8. Despliegue de Online Boutique
 
-Desde la raíz del repositorio, utilizar el manifiesto local del proyecto. El archivo `release/deploy.yaml` debe contener los ajustes de salud de los servicios ya incorporados.
+Desde la raíz del repositorio desplegamos los microservicios con `release/deploy.yaml`. En este archivo deben estar incluidos los tiempos de las probes de emailservice y recommendationservice para evitar los reinicios que encontramos durante el despliegue.
 
 ```bash
 kubectl apply -n default -f release/deploy.yaml
@@ -213,7 +213,7 @@ kubectl get svc frontend -n default
 kubectl port-forward svc/frontend 8080:80 --address=127.0.0.1 -n default
 ```
 
-Abrir **Vista previa web → Puerto 8080** en Google Cloud Shell. Si la vista previa no conecta al listener local, utilizar `--address=0.0.0.0` dentro de Cloud Shell, teniendo presente que amplía las interfaces de escucha.
+En Google Cloud Shell seleccionamos **Vista previa web → Puerto 8080**. Si no podemos acceder, usamos `--address=0.0.0.0` para que el port-forward escuche en todas las interfaces de Cloud Shell.
 
 Desde otra terminal:
 
@@ -225,7 +225,7 @@ curl -I http://127.0.0.1:8080
 
 **Figura 4.** Recorrido de una solicitud desde el navegador hasta los servicios que gestionan el carrito.
 
-El acceso es temporal, autenticado por Cloud Shell y dependiente de la sesión. No es una publicación pública permanente. Detener el túnel con `Ctrl+C`.
+La tienda estará disponible mientras se mantenga el port-forward activo y la sesión de Cloud Shell. No cuenta con una IP pública permanente. Para cerrar el acceso usamos `Ctrl+C`.
 
 ## 10. Validación y pruebas
 
@@ -249,9 +249,9 @@ kubectl get events -A --sort-by='.lastTimestamp' | tail -30
 | Carrito | Agregar y retirar productos |
 | Checkout | Pedido simulado exitoso |
 
-### 10.1 Monitoreo y métricas de Kubernetes (Unidad 2)
+### 10.1 Monitoreo y métricas de Kubernetes
 
-Para revisar el uso de CPU y memoria utilizaremos Metrics Server. Lo elegimos porque es un complemento ligero de Minikube y nos permite trabajar con HPA sin agregar inicialmente una plataforma de monitoreo más pesada.
+Para revisar el consumo de CPU y memoria podemos habilitar Metrics Server desde Minikube. Elegimos esta opción porque también permite utilizar HPA y consume menos recursos que instalar una plataforma completa de monitoreo.
 
 ```bash
 minikube addons enable metrics-server
@@ -266,11 +266,11 @@ kubectl get events -A --sort-by='.lastTimestamp'
 df -h
 ```
 
-Durante las pruebas podemos comparar el consumo antes y después de generar tráfico. Metrics Server muestra métricas recientes de CPU y memoria, pero no almacena un historial ni mide el tráfico de red o el disco. Para ello se podría complementar con Prometheus y Grafana. `df -h` permite revisar el disco de la VM.
+Con `kubectl top` podemos comparar el consumo de los Pods antes y después de generar tráfico. Metrics Server muestra el uso reciente de CPU y memoria. Para consultar el espacio en disco usamos `df -h`. Si necesitamos guardar métricas históricas o revisar el tráfico de red, podemos agregar Prometheus y Grafana.
 
-### 10.2 Escalabilidad horizontal (Unidad 2)
+### 10.2 Escalabilidad horizontal
 
-Empezaremos aumentando el frontend de una a dos réplicas y revisando en qué nodos se ejecutan. Después podemos probar el escalamiento automático con HPA. Redis no se debe escalar de la misma manera, porque crear instancias independientes no replica los datos del carrito.
+Para probar la escalabilidad horizontal podemos aumentar el frontend de una a dos réplicas y revisar en qué Worker se ejecuta cada una. También podemos configurar HPA para que Kubernetes ajuste la cantidad de réplicas según el uso de CPU. En Redis no aplicamos el mismo procedimiento, porque dos instancias independientes no comparten los datos del carrito.
 
 ```bash
 minikube addons enable metrics-server
@@ -281,7 +281,7 @@ kubectl rollout status deployment/frontend
 kubectl get pods -l app=frontend -o wide
 ```
 
-Para la prueba automática usaremos un mínimo de 2 réplicas, un máximo de 4 y un objetivo de CPU del 70 % respecto a los requests. Primero debemos comprobar que Metrics Server responde y que el Deployment tiene requests de CPU definidos.
+La configuración propuesta para HPA tiene un mínimo de 2 réplicas, un máximo de 4 y un objetivo de CPU del 70 % respecto al request. Antes de aplicarla debemos comprobar que Metrics Server funciona y que el frontend tiene un request de CPU configurado.
 
 Guardar como `hpa.yaml`:
 
@@ -314,11 +314,11 @@ kubectl describe hpa frontend
 kubectl get hpa -w
 ```
 
-Para probar el HPA aumentaremos el tráfico con el generador de carga y revisaremos el consumo de CPU y el número de réplicas. El máximo depende de los recursos de Cloud Shell. Si queremos regresar a una réplica, primero eliminamos el HPA. Para probar el balanceo debemos acceder al Service desde el clúster, ya que port-forward selecciona un solo Pod.
+La prueba consiste en aumentar el tráfico con loadgenerator y revisar si HPA crea más réplicas. La cantidad de Pods que pueden ejecutarse depende de los recursos disponibles. Si queremos volver a una sola réplica, primero eliminamos el HPA. Para comprobar el balanceo ingresamos al Service desde el clúster, porque el port-forward solo conecta con un Pod.
 
 ### 10.3 Escalabilidad vertical
 
-También podemos aumentar los recursos de un contenedor en lugar de crear más réplicas. Como ejemplo, planteamos configurar el frontend con 100m de CPU y 128 MiB de memoria como requests, y 500m de CPU y 256 MiB como límites. Antes de aplicar el cambio revisaremos los valores actuales y la capacidad del clúster.
+Otra forma de escalar es aumentar la CPU y memoria de los contenedores. Para el frontend proponemos probar con requests de 100m de CPU y 128 MiB de memoria, y límites de 500m y 256 MiB. Antes del cambio revisamos cuánto consume el servicio y qué recursos tiene asignados.
 
 ```bash
 kubectl get deployment frontend -o jsonpath='{.spec.template.spec.containers[*].resources}'
@@ -327,11 +327,11 @@ kubectl rollout status deployment/frontend
 kubectl top pods -l app=frontend
 ```
 
-Antes de ejecutar el comando, comprobar que el contenedor se llama `server`. El cambio recrea los Pods. Para este laboratorio planteamos un ajuste manual, sin instalar VPA. Si el HPA está activo, cambiar los requests de CPU también modifica la referencia que utiliza para calcular el porcentaje de consumo.
+Antes de ejecutar el comando verificamos que el contenedor se llama `server`. Kubernetes reemplazará los Pods con los nuevos recursos. Haremos este ajuste de forma manual, sin instalar VPA. Si HPA está activo, debemos tener en cuenta que el nuevo request de CPU cambia el cálculo del porcentaje de utilización.
 
 ### 10.4 Scheduling y distribución entre Workers
 
-Kubernetes decide dónde ejecutar cada Pod según los recursos solicitados y las restricciones de los nodos. Reservamos el nodo de control para la administración mediante un taint NoSchedule. Para favorecer que las réplicas del frontend queden en distintos Workers podemos añadir lo siguiente en `spec.template.spec` del Deployment:
+Kube-scheduler decide en qué nodo ejecutar cada Pod según los recursos disponibles y las restricciones configuradas. Con el taint `NoSchedule` reservamos el Control Plane para la administración. Para distribuir mejor las réplicas del frontend entre ambos Workers podemos agregar esta configuración en `spec.template.spec` del Deployment:
 
 ```yaml
 topologySpreadConstraints:
@@ -343,21 +343,21 @@ topologySpreadConstraints:
         app: frontend
 ```
 
-Después de aplicar el manifiesto, podemos revisar la ubicación de las réplicas con `kubectl get pods -l app=frontend -o wide`. La opción ScheduleAnyway favorece la distribución, pero permite ejecutar Pods en el mismo nodo si no hay recursos suficientes en el otro.
+Después de aplicar el manifiesto revisamos la ubicación de las réplicas con `kubectl get pods -l app=frontend -o wide`. Con `ScheduleAnyway`, Kubernetes intenta repartir los Pods entre los nodos, pero puede colocarlos en el mismo Worker si no hay capacidad suficiente en el otro.
 
 
 ## 11. Seguridad, disponibilidad y observabilidad
 
 - ServiceAccounts por workload según los manifiestos de la aplicación.
 - Acceso externo temporal a través de Cloud Shell, sin publicar directamente los servicios internos.
-- Calico habilita la implementación de NetworkPolicies; no se afirma que existan políticas restrictivas desplegadas.
+- Calico permite configurar NetworkPolicies para controlar la comunicación entre Pods. Las reglas restrictivas aún no se han validado.
 - Las probes permiten detectar fallos y retirar Pods no disponibles de los endpoints.
-- Logs y eventos mediante kubectl; no se ha implementado una plataforma centralizada de observabilidad.
-- No se afirma cifrado mTLS interno, gestión externa de secretos, respaldo de Redis o alta disponibilidad productiva.
+- Consultamos los logs y eventos mediante kubectl, sin una plataforma centralizada.
+- El despliegue no contempla mTLS interno, gestión externa de secretos ni backups de Redis. La disponibilidad depende de una sola VM.
 
 ## 12. Posible implementación en GKE
 
-| Capacidad | AS-IS: laboratorio | TO-BE: propuesta productiva |
+| Capacidad | Minikube (actual) | GKE (propuesta) |
 |---|---|---|
 | Orquestación | Minikube | GKE Autopilot o Standard regional |
 | Disponibilidad | Una VM compartida | Distribución entre zonas y réplicas |
@@ -371,14 +371,14 @@ Después de aplicar el manifiesto, podemos revisar la ubicación de las réplica
 
 ![Arquitectura objetivo](docs/arquitectura/05-arquitectura-objetivo.png)
 
-**Figura 5.** Propuesta de una futura implementación en GKE con distribución entre zonas. Los componentes del diagrama no forman parte del laboratorio actual.
+**Figura 5.** Así podría quedar la aplicación si más adelante la migramos a GKE y distribuimos los recursos entre distintas zonas. Esta arquitectura es una propuesta.
 
-Antes de llevar la aplicación a producción sería necesario revisar los costos, la seguridad y los requisitos de disponibilidad.
+Para realizar esta migración tendríamos que revisar los costos, la seguridad y la disponibilidad que necesita la aplicación.
 
 ## 13. Organización del repositorio
 
 ```text
-online-boutique/
+Proyecto-final-cloud/
 ├── README.md
 ├── LICENSE
 ├── src/                       # Código fuente y Dockerfiles
@@ -391,7 +391,7 @@ online-boutique/
 └── .gitignore
 ```
 
-En `docs/evidencias` podemos guardar las capturas de los nodos, los Pods, Calico y las pruebas de compra. No debemos subir credenciales, tokens ni kubeconfig al repositorio.
+La carpeta `docs/evidencias` está destinada a las capturas de los nodos, los Pods, Calico y las pruebas de compra. Los tokens, credenciales y archivos kubeconfig deben mantenerse fuera del repositorio.
 
 ## 14. Referencias
 
@@ -408,4 +408,4 @@ En `docs/evidencias` podemos guardar las capturas de los nodos, los Pods, Calico
 
 ## 15. Conclusión
 
-Con este proyecto pudimos trabajar con una aplicación distribuida en Kubernetes y conocer cómo se conectan sus servicios. Minikube nos permitió realizar las pruebas sin contratar infraestructura dedicada. También identificamos problemas de red y de sondas de salud durante el despliegue. Las pruebas de monitoreo y escalabilidad descritas permiten continuar la evaluación del laboratorio. Para una tienda en producción necesitaríamos una infraestructura independiente por nodo, almacenamiento persistente y medidas adicionales de seguridad y recuperación.
+Durante el despliegue aprendimos cómo se distribuyen los microservicios entre los nodos y cómo se comunican dentro de Kubernetes. Tuvimos problemas con la red al agregar los Workers y con las probes de dos servicios, por lo que fue necesario configurar Calico y ajustar los tiempos de respuesta de las sondas. Minikube nos permitió trabajar con tres nodos sin contratar GKE. Con las pruebas de monitoreo y escalabilidad que hemos planteado podremos revisar cómo se comporta la tienda cuando aumenta el tráfico. Si más adelante necesitamos mantener la aplicación disponible de forma permanente, tendremos que considerar nodos independientes, persistencia de Redis y mecanismos de seguridad y recuperación.
