@@ -27,7 +27,7 @@ Desplegamos la aplicación en Minikube desde Google Cloud Shell. Creamos un nodo
 
 *Imágenes de referencia de Online Boutique, proyecto de Google Cloud.*
 
-## 3. Arquitectura de infraestructura
+## 3. Arquitectura de infraestructura (HLD)
 
 ![Infraestructura](docs/arquitectura/01-infraestructura.png)
 
@@ -62,7 +62,7 @@ Los microservicios se comunican mediante gRPC. Las definiciones de Protocol Buff
 
 Los puertos se pueden consultar con `kubectl get svc -n default`. En emailservice, el Service utiliza el puerto 5000 y dirige las solicitudes al puerto 8080 del contenedor.
 
-## 5. Diseño técnico
+## 5. Diseño técnico (LLD)
 
 | Dominio | Implementación |
 |---|---|
@@ -152,13 +152,14 @@ Por ahora no utilizamos almacenamiento cloud permanente. Si necesitáramos conse
 ## 6. Prerrequisitos
 
 - Cuenta de Google Cloud y acceso a Cloud Shell.
-- Docker, kubectl, Minikube y curl disponibles.
+- Docker, kubectl, Minikube, Helm y curl disponibles.
 - Recursos suficientes para tres nodos y los microservicios.
 
 ```bash
 docker version
 kubectl version --client
 minikube version
+helm version
 free -h
 nproc
 df -h
@@ -200,6 +201,16 @@ kubectl wait --for=condition=Ready node --all --timeout=300s
 ```
 
 Con el taint `NoSchedule` evitamos que se asignen nuevos Pods de aplicación al Control Plane si no tienen la toleration correspondiente. Los Pods que ya se están ejecutando no se eliminan.
+
+### 7.1 Script de aprovisionamiento
+
+Para no repetir los comandos cada vez que levantamos el ambiente, incluimos [`scripts/provision.sh`](scripts/provision.sh). El script comprueba las herramientas, inicia Minikube con tres nodos y Calico, configura los roles, despliega Online Boutique, habilita Metrics Server e instala Prometheus y Grafana con Helm. Al finalizar revisa los recursos del clúster.
+
+```bash
+bash scripts/provision.sh
+```
+
+Debe ejecutarse desde el repositorio en Cloud Shell. Requiere que Docker, Minikube, kubectl y Helm estén instalados y que exista `release/deploy.yaml`. Está pensado para un ambiente nuevo o un perfil Minikube compatible; no elimina clústeres ni datos. Si el perfil existente tiene otra configuración, debemos revisarlo antes de ejecutarlo.
 
 ## 8. Despliegue de Online Boutique
 
@@ -282,7 +293,48 @@ kubectl get events -A --sort-by='.lastTimestamp'
 df -h
 ```
 
-Con `kubectl top` podemos comparar el consumo de los Pods antes y después de generar tráfico. Metrics Server muestra el uso reciente de CPU y memoria. Para consultar el espacio en disco usamos `df -h`. Si necesitamos guardar métricas históricas o revisar el tráfico de red, podemos agregar Prometheus y Grafana.
+Con `kubectl top` podemos comparar el consumo de los Pods antes y después de generar tráfico. Metrics Server muestra el uso reciente de CPU y memoria. Para consultar el espacio en disco usamos `df -h`. Para guardar métricas históricas y revisar el tráfico de red, el script instala Prometheus y Grafana.
+
+#### Dashboard con Prometheus y Grafana
+
+Usamos Metrics Server para consultar CPU y memoria con `kubectl top` y para el HPA. Prometheus recoge métricas de los nodos, contenedores y objetos de Kubernetes, mientras que Grafana permite verlas en gráficos. Así podemos comparar el consumo de recursos antes y después de una prueba de carga y revisar los reinicios de los Pods. Los logs se consultan con `kubectl logs`.
+
+El script de aprovisionamiento incluye la instalación del monitoreo. Si queremos instalarlo por separado, desde la raíz del repositorio ejecutamos:
+
+```bash
+helm repo add prometheus-community https://prometheus-community.github.io/helm-charts --force-update
+helm repo update
+helm upgrade --install monitoring prometheus-community/kube-prometheus-stack \
+  --kube-context minikube -n monitoring --create-namespace \
+  --version 94.4.0 -f monitoring/values.yaml --wait --timeout 15m
+kubectl --context=minikube get pods,svc -n monitoring
+```
+
+En `monitoring/values.yaml` limitamos la retención de Prometheus a 24 horas y 500 MB, desactivamos Alertmanager y algunos recolectores del plano de control que no necesitamos para estas pruebas. Grafana no utiliza un volumen persistente. Las métricas y los cambios locales de los dashboards pueden perderse al recrear sus Pods. Los límites de recursos son valores iniciales que debemos revisar según el consumo de la VM.
+
+Para acceder a Grafana:
+
+```bash
+kubectl --context=minikube -n monitoring port-forward svc/monitoring-grafana 3000:80
+```
+
+Abrimos Vista previa web en el puerto 3000. El usuario predeterminado es `admin`; podemos consultar la contraseña generada desde otra terminal:
+
+```bash
+kubectl --context=minikube -n monitoring get secret monitoring-grafana -o jsonpath='{.data.admin-password}' | base64 -d; echo
+```
+
+No guardamos la contraseña en GitHub. En Grafana podemos buscar los dashboards Kubernetes / Compute Resources para revisar CPU, memoria y red por nodo, namespace o Pod. También podemos consultar el uso de disco desde los dashboards de nodos.
+
+Para acceder a Prometheus desde otra terminal:
+
+```bash
+kubectl --context=minikube -n monitoring port-forward svc/monitoring-kube-prometheus-prometheus 9090:9090
+```
+
+Abrimos Vista previa web en el puerto 9090 y revisamos los targets y la consulta `up` para comprobar qué componentes entregan métricas. Algunos endpoints del plano de control pueden no estar disponibles en Minikube.
+
+La instalación está incluida en el script, pero todavía debemos comprobar su funcionamiento en Cloud Shell. Si faltan recursos, revisamos `kubectl describe pod`, `kubectl top nodes` y la capacidad de la VM antes de aumentar los límites.
 
 ### 10.2 Escalabilidad horizontal
 
@@ -386,6 +438,44 @@ Como buena práctica, la seguridad puede distribuirse entre diferentes capas. La
 
 Por ejemplo, una política de red podría permitir que solamente `cartservice` acceda a `redis-cart` por TCP 6379. En una futura implementación con VPC propia, complementaríamos este control con subredes privadas para los workloads y reglas de firewall que permitan únicamente el tráfico necesario. Estas medidas son propuestas de seguridad, no configuraciones que ya hayamos aplicado.
 
+### 11.2 Plan de recuperación ante desastres (DRP)
+
+Si Cloud Shell pierde la máquina virtual o el clúster deja de funcionar, podemos volver a levantar la tienda utilizando los archivos que tenemos en GitHub. El objetivo es recuperar el acceso a la aplicación, no conservar los carritos de las pruebas anteriores.
+
+| Situación | Cómo recuperamos el servicio |
+|---|---|
+| Un contenedor falla | Kubernetes intenta reiniciarlo automáticamente. |
+| Un Pod se elimina | El Deployment crea otro Pod. |
+| Un Worker falla | Kubernetes puede reubicar los Pods si el otro nodo dispone de recursos. |
+| Se pierde toda la VM | Volvemos a clonar el repositorio y ejecutamos el script de aprovisionamiento. |
+| Se elimina Redis | Se crea una nueva instancia; los datos temporales del carrito pueden perderse. |
+
+El script también recupera Prometheus y Grafana, pero no conserva las métricas anteriores. Para comprobar el plan, podemos utilizar una sesión nueva de Cloud Shell con Docker, Minikube, kubectl y Helm disponibles:
+
+```bash
+git clone https://github.com/AguilarRojasAnel/Proyecto-final-cloud.git
+cd Proyecto-final-cloud
+bash scripts/provision.sh
+kubectl --context=minikube get pods -n default
+kubectl --context=minikube port-forward svc/frontend 8080:80
+```
+
+Después ingresamos a la tienda, consultamos el catálogo y realizamos una compra de prueba. Registramos cuánto demora la recuperación (RTO) desde que iniciamos el procedimiento hasta que la tienda vuelve a funcionar. Aceptamos perder los datos temporales del carrito (RPO); no estamos ofreciendo recuperación de esos datos. No es necesario eliminar el clúster actual para documentar el procedimiento. La prueba completa de reconstrucción aún debe realizarse.
+
+### 11.3 Prueba de recuperación de un Pod
+
+Con dos réplicas del frontend listas, podemos eliminar una y comprobar que Kubernetes crea otra:
+
+```bash
+kubectl scale deployment frontend --replicas=2
+kubectl rollout status deployment/frontend
+kubectl get pods -l app=frontend -o wide
+kubectl delete pod $(kubectl get pods -l app=frontend -o jsonpath='{.items[0].metadata.name}')
+kubectl get pods -l app=frontend -w
+```
+
+Para comprobar continuidad debemos enviar solicitudes al Service dentro del clúster, porque el port-forward puede cerrarse si apunta al Pod eliminado. Esta prueba demuestra recuperación de aplicaciones, no alta disponibilidad de toda la VM.
+
 ## 12. Posible implementación en GKE
 
 | Capacidad | Minikube (actual) | GKE (propuesta) |
@@ -415,6 +505,10 @@ Proyecto-final-cloud/
 ├── src/                       # Código fuente y Dockerfiles
 ├── release/
 │   └── deploy.yaml
+├── scripts/
+│   └── provision.sh
+├── monitoring/
+│   └── values.yaml
 ├── docs/
 │   ├── arquitectura/          # Diagramas PNG y SVG
 │   ├── img/                   # Vista de la aplicación
@@ -425,6 +519,8 @@ Proyecto-final-cloud/
 La carpeta `docs/evidencias` está destinada a las capturas de los nodos, los Pods, Calico y las pruebas de compra. Los tokens, credenciales y archivos kubeconfig deben mantenerse fuera del repositorio.
 
 ## 14. Referencias
+
+- [Prometheus y Grafana para Kubernetes](https://github.com/prometheus-community/helm-charts/tree/main/charts/kube-prometheus-stack)
 
 - [Google Online Boutique v0.10.7](https://github.com/GoogleCloudPlatform/microservices-demo/tree/v0.10.7)
 - [Minikube: clúster multinodo](https://minikube.sigs.k8s.io/docs/tutorials/multi_node/)
