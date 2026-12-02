@@ -22,96 +22,15 @@ El alcance es una prueba de concepto (PoC) académica. No se utiliza GKE ni se g
 
 ## 3. Arquitectura de infraestructura (HLD)
 
-```mermaid
-flowchart TB
-    U[Usuario autenticado / navegador] -->|HTTPS 443| W[Cloud Shell Web Preview]
-    subgraph GCP[Google Cloud Platform]
-      W
-      subgraph VM[Cloud Shell VM - infraestructura temporal]
-        PF[kubectl port-forward / TCP 8080]
-        subgraph K8S[Minikube - Kubernetes v1.35.1 - Docker]
-          subgraph CP[Control Plane: minikube]
-            API[kube-apiserver]
-            ETCD[(etcd)]
-            SCH[Scheduler]
-            CM[Controller Manager]
-            API --- ETCD
-            SCH -.-> API
-            CM -.-> API
-          end
-          subgraph W1[Worker 01: minikube-m02]
-            K1[Kubelet / kube-proxy]
-            P1[Application Pods]
-            K1 --- P1
-          end
-          subgraph W2[Worker 02: minikube-m03]
-            K2[Kubelet / kube-proxy]
-            P2[Application Pods]
-            K2 --- P2
-          end
-          NET[Calico CNI / CoreDNS / Kubernetes Services]
-          API -.-> K1
-          API -.-> K2
-          NET --- W1
-          NET --- W2
-        end
-        PF -->|API tunnel| API
-        API -.->|Forward via kubelet| P1
-        API -.->|Forward via kubelet| P2
-      end
-      W --> PF
-    end
-    classDef cloud fill:#e8f0fe,stroke:#4285f4,color:#174ea6
-    classDef k8s fill:#e8efff,stroke:#326ce5,color:#17377c
-    classDef worker fill:#e6f4ea,stroke:#34a853,color:#14532d
-    classDef net fill:#fff4e5,stroke:#f58220,color:#7c2d12
-    class W,PF cloud
-    class API,ETCD,SCH,CM k8s
-    class K1,K2,P1,P2 worker
-    class NET net
-```
+![Infraestructura](docs/arquitectura/01-infraestructura.svg)
 
-**Figura 1.** Vista lógica de infraestructura. Las cargas de trabajo se distribuyen según el scheduler; las líneas discontinuas representan administración o túneles, no el flujo normal entre microservicios. El port-forward selecciona un Pod del servicio frontend, no balancea tráfico entre ambos Workers.
+**Figura 1.** Vista de despliegue (HLD). Los nodos son contenedores de una misma VM; la distribución de Pods es referencial. Las líneas discontinuas representan relaciones de administración; los bloques de Workers muestran una distribución referencial. El acceso mediante port-forward selecciona un Pod del frontend y no constituye un balanceador. Calico y kube-proxy también se ejecutan en el Control Plane, aunque se omiten allí para simplificar la vista.
 
 ## 4. Arquitectura de aplicaciones
 
-```mermaid
-flowchart TB
-    U[Usuario] -->|HTTPS| W[Web Preview]
-    W -->|HTTP 8080 / port-forward| F
-    subgraph NS[Namespace default - Online Boutique]
-      subgraph UI[Capa de presentación y pruebas]
-        F[frontend / Service 80 / Pod 8080]
-        L[loadgenerator] -->|HTTP| F
-      end
-      subgraph APP[Capa de microservicios]
-        AD[adservice]
-        CU[currencyservice]
-        CH[checkoutservice]
-        RE[recommendationservice]
-        PC[productcatalogservice]
-        CA[cartservice]
-        SH[shippingservice]
-        PA[paymentservice]
-        EM[emailservice]
-      end
-      subgraph DATA[Capa de datos]
-        R[(redis-cart / TCP 6379)]
-      end
-      F --> AD & CU & CH & RE & PC & CA & SH
-      RE --> PC
-      CH --> CU & PC & CA & SH & PA & EM
-      CA -->|Redis TCP| R
-    end
-    classDef ui fill:#e8f0fe,stroke:#4285f4,color:#174ea6
-    classDef app fill:#e6f4ea,stroke:#34a853,color:#14532d
-    classDef data fill:#fce8e6,stroke:#d93025,color:#7f1d1d
-    class F,L,W ui
-    class AD,CU,CH,RE,PC,CA,SH,PA,EM app
-    class R data
-```
+![Microservicios](docs/arquitectura/02-microservicios.svg)
 
-**Figura 2.** Dependencias lógicas principales. Las llamadas entre servicios de negocio utilizan gRPC; Redis utiliza TCP. Los Services proporcionan nombres DNS estables para los Pods.
+**Figura 2.** Vista lógica por dominios funcionales. Las flechas entre microservicios representan llamadas gRPC mediante Services y DNS interno. Cada microservicio se ejecuta como un Deployment independiente; el generador de carga no forma parte del flujo de negocio del usuario.
 
 ### 4.1 Componentes funcionales
 
@@ -152,6 +71,12 @@ Los puertos se basan en los manifiestos estándar; confirmar los valores efectiv
 | Identidad de workloads | ServiceAccounts |
 | Acceso | Web Preview + port-forward TCP 8080 |
 | Almacenamiento | Redis; persistencia duradera no confirmada |
+
+### 5.1 Vista de conectividad y descubrimiento de servicios
+
+![Networking](docs/arquitectura/03-networking.svg)
+
+**Figura 3.** Flujo lógico de resolución DNS y comunicación interna. La red Calico permite conectividad entre nodos; no se presupone que existan políticas restrictivas implementadas.
 
 ## 6. Prerrequisitos
 
@@ -218,50 +143,6 @@ kubectl apply -n default -f k8s/kubernetes-manifests.yaml
 kubectl get deployments,pods,svc -n default
 ```
 
-### 8.1 Ajuste de health checks para el laboratorio
-
-Durante las pruebas, emailservice y recommendationservice presentaron `CrashLoopBackOff`. Los eventos registraron timeouts gRPC de un segundo y reinicios por livenessProbe. Se ajustan ambas sondas sin eliminar sus mecanismos de validación.
-
-Crear `k8s/probes-patch.yaml`:
-
-```yaml
-spec:
-  template:
-    spec:
-      containers:
-        - name: server
-          livenessProbe:
-            initialDelaySeconds: 30
-            timeoutSeconds: 10
-            periodSeconds: 15
-            failureThreshold: 5
-          readinessProbe:
-            initialDelaySeconds: 15
-            timeoutSeconds: 10
-            periodSeconds: 10
-            failureThreshold: 5
-```
-
-Aplicar el ajuste:
-
-```bash
-for deployment in emailservice recommendationservice; do
-  kubectl patch deployment "$deployment" -n default --type=strategic --patch-file k8s/probes-patch.yaml
-done
-kubectl rollout status deployment/emailservice -n default --timeout=300s
-kubectl rollout status deployment/recommendationservice -n default --timeout=300s
-kubectl get pods -n default -o wide
-```
-
-| Parámetro | Liveness | Readiness |
-|---|---:|---:|
-| initialDelaySeconds | 30 | 15 |
-| timeoutSeconds | 10 | 10 |
-| periodSeconds | 15 | 10 |
-| failureThreshold | 5 | 5 |
-
-El ajuste mitigó el problema observado en emailservice. La estabilización de recommendationservice debe comprobarse después del cambio. La causa subyacente de la latencia (CPU, red o carga) no se confirmó.
-
 ## 9. Acceso a la aplicación
 
 ```bash
@@ -277,25 +158,9 @@ Desde otra terminal:
 curl -I http://127.0.0.1:8080
 ```
 
-```mermaid
-sequenceDiagram
-    participant U as Navegador
-    participant W as Cloud Shell Web Preview
-    participant P as kubectl port-forward
-    participant F as Frontend Pod
-    participant S as Microservicios
-    participant R as Redis
-    U->>W: HTTPS 443
-    W->>P: HTTP 8080
-    P->>F: Túnel al Pod seleccionado / 8080
-    F->>S: Llamadas gRPC
-    S->>R: Operaciones del carrito (cartservice)
-    R-->>S: Datos
-    S-->>F: Respuesta
-    F-->>P: HTTP
-    P-->>W: HTTP
-    W-->>U: HTTPS
-```
+![Flujo acceso](docs/arquitectura/04-flujo-acceso.svg)
+
+**Figura 4.** Flujo horizontal de acceso y procesamiento de una solicitud de carrito. Las líneas discontinuas representan respuestas.
 
 El acceso es temporal, autenticado por Cloud Shell y dependiente de la sesión. No es una publicación pública permanente. Detener el túnel con `Ctrl+C`.
 
@@ -368,7 +233,7 @@ kubectl get nodes
 kubectl get pods -A
 ```
 
-Cloud Shell utiliza una VM temporal; no se garantiza conservar los contenedores ni el clúster al cerrar la sesión. Conservar manifiestos, patches y documentación en `$HOME` o en un repositorio Git. Los manifiestos no son un respaldo de los datos de Redis.
+Cloud Shell utiliza una VM temporal; no se garantiza conservar los contenedores ni el clúster al cerrar la sesión. Conservar manifiestos y documentación en `$HOME` o en un repositorio Git. Los manifiestos no son un respaldo de los datos de Redis.
 
 Para eliminar el clúster definitivamente (destructivo):
 
@@ -396,7 +261,6 @@ minikube delete
 | ADR-005 | gRPC | Contratos de comunicación internos | Depuración especializada |
 | ADR-006 | Redis | Gestión rápida del carrito | Durabilidad no confirmada |
 | ADR-007 | Port-forward | Acceso sin balanceador externo | Temporal, sin balanceo permanente |
-| ADR-008 | Ajustar probes | Tolerar latencia del laboratorio | Detección de fallos más lenta |
 
 ## 14. Evolución propuesta (TO-BE)
 
@@ -412,6 +276,10 @@ minikube delete
 | Secretos | Según manifiestos | Secret Manager e integración segura |
 | IaC | Comandos y YAML | Terraform y GitOps |
 
+![Arquitectura objetivo](docs/arquitectura/05-arquitectura-objetivo.svg)
+
+**Figura 5.** Vista conceptual TO-BE. Las dos zonas ilustran la distribución de cargas; el número efectivo de zonas, réplicas y servicios se determinará en el diseño productivo. Los componentes mostrados no han sido aprovisionados en el laboratorio.
+
 La arquitectura objetivo es una propuesta, no una implementación realizada. Requiere evaluación de costos, seguridad, compatibilidad y requisitos de disponibilidad.
 
 ## 15. Estructura sugerida del repositorio
@@ -420,9 +288,9 @@ La arquitectura objetivo es una propuesta, no una implementación realizada. Req
 online-boutique/
 ├── README.md
 ├── k8s/
-│   ├── kubernetes-manifests.yaml
-│   └── probes-patch.yaml
+│   └── kubernetes-manifests.yaml
 ├── docs/
+│   ├── arquitectura/          # Diagramas SVG
 │   └── evidencias/
 └── .gitignore
 ```
