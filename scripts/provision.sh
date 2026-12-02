@@ -11,6 +11,7 @@ trap 'echo "ERROR en la línea $LINENO. Revisar logs y eventos del clúster." >&
 # ==================================================
 
 PROFILE="minikube"
+NODE_COUNT=2
 NODE_CPUS="${NODE_CPUS:-2}"
 NODE_MEMORY="${NODE_MEMORY:-1800}"
 K8S_VERSION="v1.35.1"
@@ -39,12 +40,14 @@ section() {
 section "1. VALIDANDO PRERREQUISITOS"
 
 for cmd in docker minikube kubectl helm curl; do
+
     command -v "$cmd" >/dev/null || {
         echo "ERROR: Falta instalar $cmd"
         exit 1
     }
 
     echo "$cmd disponible"
+
 done
 
 docker info >/dev/null
@@ -59,11 +62,25 @@ test -f monitoring/values.yaml || {
     exit 1
 }
 
-echo "Recursos disponibles:"
-
+echo "Memoria disponible:"
 free -h || true
+
+echo "Procesadores disponibles:"
 nproc
+
+echo "Almacenamiento disponible:"
 df -h
+
+# Validación preventiva de almacenamiento
+
+AVAILABLE_DISK_MB=$(df -Pm / | awk 'NR==2 {print $4}')
+
+if [ "$AVAILABLE_DISK_MB" -lt 5120 ]; then
+
+    echo "ADVERTENCIA: Menos de 5 GB disponibles en disco."
+    echo "La descarga de imágenes podría fallar."
+
+fi
 
 # ==================================================
 # 2. CREACIÓN DEL CLÚSTER MINIKUBE
@@ -75,25 +92,32 @@ minikube start \
     -p "$PROFILE" \
     --driver=docker \
     --container-runtime=docker \
-    --nodes=2 \
+    --nodes="$NODE_COUNT" \
     --cpus="$NODE_CPUS" \
     --memory="$NODE_MEMORY" \
     --cni=calico \
     --kubernetes-version="$K8S_VERSION"
 
+echo "Esperando disponibilidad de los nodos"
+
 k wait \
     --for=condition=Ready \
     node --all \
-    --timeout=300s
+    --timeout=600s
 
 # Validar que existan exactamente dos nodos
 
-NODE_COUNT=$(k get nodes --no-headers | wc -l)
+CURRENT_NODES=$(k get nodes --no-headers | wc -l)
 
-if [ "$NODE_COUNT" -ne 2 ]; then
-    echo "ERROR: Se esperaban 2 nodos, pero existen $NODE_COUNT"
-    echo "Revisar el perfil existente de Minikube."
+if [ "$CURRENT_NODES" -ne "$NODE_COUNT" ]; then
+
+    echo "ERROR: Se esperaban $NODE_COUNT nodos."
+    echo "Nodos encontrados: $CURRENT_NODES"
+
+    k get nodes
+
     exit 1
+
 fi
 
 # ==================================================
@@ -102,11 +126,13 @@ fi
 
 section "3. CONFIGURANDO CONTROL PLANE Y WORKER"
 
+# Configurar el único nodo Worker
+
 k label node minikube-m02 \
     node-role.kubernetes.io/worker= \
     --overwrite
 
-# Permitir workloads en el Control Plane
+# Permitir aplicaciones en el Control Plane
 
 k taint node minikube \
     node-role.kubernetes.io/control-plane:NoSchedule- \
@@ -116,15 +142,28 @@ k taint node minikube \
     node-role.kubernetes.io/master:NoSchedule- \
     2>/dev/null || true
 
+# Habilitar scheduling en ambos nodos
+
+k uncordon minikube
+k uncordon minikube-m02
+
 echo "Validando nodos:"
 
 k get nodes -o wide
 
-echo "Validando componentes de red:"
+echo "Validando componentes del sistema:"
 
 k get pods -n kube-system -o wide
 
+echo "Validando Calico:"
+
 k rollout status daemonset/calico-node \
+    -n kube-system \
+    --timeout=300s
+
+echo "Validando CoreDNS:"
+
+k rollout status deployment/coredns \
     -n kube-system \
     --timeout=300s
 
@@ -136,16 +175,24 @@ section "4. DESPLEGANDO ONLINE BOUTIQUE"
 
 k apply -n default -f release/deploy.yaml
 
+echo "Esperando disponibilidad de los microservicios"
+
 k wait \
     -n default \
     --for=condition=Available \
     deployment --all \
-    --timeout=600s
+    --timeout=900s
 
-echo "Validando microservicios:"
+echo "Validando deployments:"
 
 k get deployments -n default
+
+echo "Validando pods:"
+
 k get pods -n default -o wide
+
+echo "Validando servicios:"
+
 k get svc -n default
 
 # ==================================================
@@ -165,15 +212,21 @@ k wait \
     apiservice/v1beta1.metrics.k8s.io \
     --timeout=300s
 
-echo "Metrics Server instalado"
+echo "Metrics Server instalado correctamente"
 
 k get apiservice v1beta1.metrics.k8s.io
+
+k top nodes || true
 
 # ==================================================
 # 6. INSTALACIÓN DE PROMETHEUS Y GRAFANA
 # ==================================================
 
 section "6. INSTALANDO PROMETHEUS Y GRAFANA"
+
+echo "Validando espacio disponible antes de instalar"
+
+df -h /
 
 helm repo add prometheus-community \
     https://prometheus-community.github.io/helm-charts \
@@ -189,13 +242,13 @@ helm upgrade --install monitoring \
     --version "$MONITORING_CHART_VERSION" \
     -f monitoring/values.yaml \
     --wait \
-    --timeout 15m
+    --timeout 20m
 
 echo "Validando Grafana:"
 
 k rollout status deployment/monitoring-grafana \
     -n monitoring \
-    --timeout=300s
+    --timeout=600s
 
 echo "Validando Prometheus:"
 
@@ -206,7 +259,10 @@ k wait \
     -l app.kubernetes.io/name=prometheus \
     --timeout=600s
 
+echo "Validando componentes de monitoreo:"
+
 k get pods -n monitoring -o wide
+
 k get svc -n monitoring
 
 # ==================================================
@@ -223,13 +279,15 @@ start_forward() {
     local pid_file="$LOG_DIR/${name}.pid"
     local log_file="$LOG_DIR/${name}.log"
 
+    echo ""
     echo "Configurando acceso a $name"
 
-    # Detener port-forward anterior
+    # Detener port-forward anterior del mismo servicio
 
     if [ -f "$pid_file" ]; then
 
         local old_pid
+
         old_pid=$(cat "$pid_file")
 
         if [[ "$old_pid" =~ ^[0-9]+$ ]] &&
@@ -238,7 +296,10 @@ start_forward() {
            grep -F 'port-forward' |
            grep -Fq "svc/$service"; then
 
+            echo "Deteniendo proceso anterior: $old_pid"
+
             kill "$old_pid" 2>/dev/null || true
+
             sleep 2
 
         fi
@@ -264,6 +325,8 @@ start_forward() {
 
     sleep 3
 
+    # Validar proceso
+
     if kill -0 "$new_pid" 2>/dev/null; then
 
         echo "$name iniciado correctamente"
@@ -280,6 +343,7 @@ start_forward() {
         return 1
 
     fi
+
 }
 
 # ==================================================
@@ -288,17 +352,23 @@ start_forward() {
 
 section "8. HABILITANDO PORT-FORWARD"
 
+# Online Boutique
+
 start_forward \
     frontend \
     default \
     frontend \
     8080:80
 
+# Grafana
+
 start_forward \
     grafana \
     monitoring \
     monitoring-grafana \
     3000:80
+
+# Prometheus
 
 start_forward \
     prometheus \
@@ -334,39 +404,66 @@ done
 
 section "10. ESTADO FINAL DE LA INFRAESTRUCTURA"
 
+echo ""
+echo "ESTADO DE MINIKUBE:"
+
+minikube status -p "$PROFILE"
+
+echo ""
 echo "NODOS:"
+
 k get nodes -o wide
 
 echo ""
 echo "PODS:"
+
 k get pods -A -o wide
 
 echo ""
 echo "DEPLOYMENTS:"
+
 k get deployments -A
 
 echo ""
 echo "SERVICES:"
+
 k get svc -A
 
 echo ""
 echo "CONSUMO DE NODOS:"
+
 k top nodes || true
 
 echo ""
 echo "CONSUMO DE PODS:"
+
 k top pods -A || true
 
 echo ""
+echo "MEMORIA DISPONIBLE:"
+
+free -h || true
+
+echo ""
 echo "ALMACENAMIENTO DISPONIBLE:"
+
 df -h /
 
 echo ""
+echo "ALMACENAMIENTO DOCKER:"
+
+docker system df
+
+echo ""
 echo "RELEASES HELM:"
-helm list --kube-context "$PROFILE" -n monitoring
+
+helm list \
+    --kube-context "$PROFILE" \
+    -n monitoring
 
 echo ""
 echo "PORT-FORWARD ACTIVOS:"
+
 ps aux | grep '[k]ubectl.*port-forward' || true
 
 # ==================================================
