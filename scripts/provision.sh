@@ -74,7 +74,7 @@ section "2. APROVISIONANDO MINIKUBE"
 minikube start \
     -p "$PROFILE" \
     --driver=docker \
-    --nodes=3 \
+    --nodes=2 \
     --cpus="$NODE_CPUS" \
     --memory="$NODE_MEMORY" \
     --cni=calico \
