@@ -20,6 +20,16 @@ El alcance es una prueba de concepto (PoC) académica. No se utiliza GKE ni se g
 - Validar el estado, distribución y recuperación de workloads.
 - Documentar restricciones y una posible evolución hacia GKE.
 
+### 2.1 Vista de la aplicación
+
+Online Boutique permite consultar el catálogo, gestionar el carrito y simular compras sin realizar pagos reales.
+
+| Página principal | Pantalla de checkout |
+| :---: | :---: |
+| ![Página principal](docs/img/online-boutique-frontend-1.png) | ![Checkout](https://raw.githubusercontent.com/GoogleCloudPlatform/microservices-demo/main/docs/img/online-boutique-frontend-2.png) |
+
+*Fuente: Google Cloud, Online Boutique. La primera imagen se incorpora al repositorio a partir de la captura proporcionada; la segunda referencia la imagen oficial. Son vistas ilustrativas, no evidencias de pruebas propias.*
+
 ## 3. Arquitectura de infraestructura (HLD)
 
 ![Infraestructura](docs/arquitectura/01-infraestructura.png)
@@ -70,13 +80,73 @@ Los puertos se basan en los manifiestos estándar; confirmar los valores efectiv
 | Health checks | Liveness y Readiness Probes |
 | Identidad de workloads | ServiceAccounts |
 | Acceso | Web Preview + port-forward TCP 8080 |
-| Almacenamiento | Redis; persistencia duradera no confirmada |
+| Almacenamiento | Redis en memoria; almacenamiento efímero de laboratorio |
 
 ### 5.1 Vista de conectividad y descubrimiento de servicios
 
 ![Networking](docs/arquitectura/03-networking.png)
 
 **Figura 3.** Flujo lógico de resolución DNS y comunicación interna. La red Calico permite conectividad entre nodos; no se presupone que existan políticas restrictivas implementadas.
+
+### 5.2 Dimensionamiento de cómputo y almacenamiento (Unidad 1)
+
+El laboratorio utiliza tres nodos lógicos sobre una sola VM. La configuración de referencia es 2 vCPU y 1800 MiB por nodo (6 vCPU y 5400 MiB nominales en conjunto). Estos valores no representan recursos físicos independientes ni garantizan capacidad reservada. El dimensionamiento efectivo se obtiene de `allocatable`, descontando los componentes del sistema y Calico. Se propone un margen operativo de 20% sobre los recursos asignables, sujeto a medición.
+
+| Recurso | Criterio de diseño | Validación |
+|---|---|---|
+| CPU | Requests por contenedor y capacidad para picos; 2 vCPU nominales por nodo | `kubectl top nodes` y `kubectl top pods` |
+| RAM | 1800 MiB nominales por nodo; revisar límites y reinicios | Métricas y eventos OOMKilled |
+| Disco | Imágenes, logs y datos temporales; almacenamiento efímero de Redis | `df -h`, `kubectl get pv,pvc` |
+| Red | Tráfico HTTP externo y gRPC interno; estimación inicial de laboratorio | Prueba de carga y métricas de red |
+
+```bash
+free -h
+nproc
+df -h
+kubectl get nodes -o custom-columns='NODE:.metadata.name,CPU:.status.allocatable.cpu,MEMORY:.status.allocatable.memory'
+kubectl get pods -n default -o custom-columns='POD:.metadata.name,CPU_REQ:.spec.containers[*].resources.requests.cpu,RAM_REQ:.spec.containers[*].resources.requests.memory,CPU_LIM:.spec.containers[*].resources.limits.cpu,RAM_LIM:.spec.containers[*].resources.limits.memory'
+```
+
+### 5.3 Estimación de tráfico de red
+
+Se adopta un escenario académico de referencia, no una medición real: 10 usuarios simultáneos, 2 solicitudes HTTP por segundo por usuario y 50 KiB de respuesta media. Se excluyen inicialmente retransmisiones, TLS, recursos estáticos adicionales y llamadas gRPC internas.
+
+| Escenario | Usuarios | Solicitudes/s | Tráfico de respuestas | Volumen en 1 hora |
+|---|---:|---:|---:|---:|
+| Normal | 5 | 10 | 4.096 Mbps | 1.72 GiB |
+| Referencia | 10 | 20 | 8.192 Mbps | 3.43 GiB |
+| Pico | 20 | 40 | 16.384 Mbps | 6.87 GiB |
+
+Fórmula: Mbps = solicitudes/s × bytes por respuesta × 8 / 1 000 000. El tráfico interno puede superar al externo debido a las llamadas entre servicios. Los valores deben contrastarse con el generador de carga existente y, si se instala Prometheus, con los contadores de red de los contenedores. No se consideran resultados de pruebas ya realizadas.
+
+### 5.4 Modelo de servicio cloud y estrategia de virtualización
+
+Se adopta un modelo de laboratorio autogestionado sobre infraestructura cloud. Google Cloud Shell proporciona una VM Linux administrada por Google; sobre ella Docker crea los nodos lógicos de Minikube. Kubernetes y sus workloads son administrados por el equipo. Es una aproximación académica al modelo IaaS en la capa de infraestructura, no una instancia Compute Engine aprovisionada directamente ni un servicio Kubernetes administrado (PaaS). No constituye una nube híbrida: toda la ejecución se realiza dentro del entorno cloud de laboratorio.
+
+Se elige Minikube por reproducibilidad, costo reducido (sin aprovisionar un clúster GKE ni contratar nodos Compute Engine dedicados para las pruebas) y capacidad de demostrar orquestación, networking y scheduling. La virtualización es a nivel de contenedores y los nodos comparten un único dominio de fallo físico. Para producción se evaluaría GKE y almacenamiento administrado.
+
+### 5.5 Estado de la aplicación y estrategia de persistencia
+
+Online Boutique es una aplicación distribuida **con estado funcional (stateful)**: el carrito conserva datos entre solicitudes. Sin embargo, no todos sus microservicios son stateful. Los servicios de presentación y procesamiento son principalmente stateless y delegan el estado del carrito a Redis. El componente `redis-cart` es stateful por su responsabilidad de almacenar datos; utilizar un Deployment no lo convierte en stateless, y no es obligatorio utilizar StatefulSet para demostrar una única instancia con almacenamiento persistente.
+
+| Capa | Tipo | Estrategia |
+|---|---|---|
+| Frontend y servicios de negocio | Principalmente stateless | Réplicas independientes y Services |
+| Redis Cart | Stateful | Una instancia; almacenamiento efímero, sin PVC requerido para la demo |
+| Manifiestos y documentación | Configuración declarativa | GitHub y archivos en HOME |
+
+El almacenamiento temporal de Redis no garantiza conservación tras reemplazar el Pod. Para comprobar el estado real:
+
+```bash
+kubectl get deployment redis-cart -o yaml
+kubectl get storageclass,pv,pvc
+kubectl exec deployment/redis-cart -- redis-cli CONFIG GET save
+kubectl exec deployment/redis-cart -- redis-cli CONFIG GET appendonly
+```
+
+**Decisión de almacenamiento del laboratorio:** se prioriza Redis efímero porque el carrito contiene datos de demostración, no información financiera real ni registros de clientes que deban conservarse. Esto reduce el costo y la complejidad. El volumen `emptyDir`, cuando se utiliza en el manifiesto estándar, dura mientras exista el Pod; no garantiza la conservación de datos al reemplazarlo. Redis es un componente stateful, pero se ejecuta mediante Deployment, no StatefulSet. Los demás servicios son principalmente stateless.
+
+En producción se evaluaría Redis con PVC, RDB/AOF, replicación y respaldos externos, o un servicio administrado compatible. Un StatefulSet por sí solo no configura replicación ni persistencia. La persistencia cloud no se implementa en este laboratorio; si la rúbrica exige una prueba práctica de almacenamiento duradero, queda fuera del alcance actual.
 
 ## 6. Prerrequisitos
 
@@ -132,14 +202,10 @@ El taint evita nuevas asignaciones de aplicaciones sin toleration al Control Pla
 
 ## 8. Despliegue de Online Boutique
 
-Guardar los manifiestos en el directorio persistente del usuario:
+Desde la raíz del repositorio, utilizar el manifiesto local del proyecto. El archivo `release/deploy.yaml` debe contener los ajustes de salud de los servicios ya incorporados.
 
 ```bash
-mkdir -p ~/online-boutique/k8s
-cd ~/online-boutique
-curl -fL https://raw.githubusercontent.com/GoogleCloudPlatform/microservices-demo/v0.10.7/release/kubernetes-manifests.yaml \
-  -o k8s/kubernetes-manifests.yaml
-kubectl apply -n default -f k8s/kubernetes-manifests.yaml
+kubectl apply -n default -f release/deploy.yaml
 kubectl get deployments,pods,svc -n default
 ```
 
@@ -186,18 +252,115 @@ kubectl get events -A --sort-by='.lastTimestamp' | tail -30
 | Carrito | Agregar y retirar productos |
 | Checkout | Pedido simulado exitoso |
 
-### 10.1 Escalabilidad y recuperación
+### 10.1 Monitoreo y métricas de Kubernetes (Unidad 2)
 
-Prueba opcional de escalamiento, sujeta a capacidad del laboratorio:
+Metrics Server es la alternativa ligera seleccionada para el laboratorio por las restricciones de CPU y RAM de Cloud Shell. Proporciona métricas recientes de CPU y memoria de nodos y contenedores, necesarias para HPA.
 
 ```bash
-kubectl scale deployment frontend --replicas=2 -n default
-kubectl rollout status deployment/frontend -n default
-kubectl get pods -l app=frontend -o wide
-kubectl scale deployment frontend --replicas=1 -n default
+minikube addons enable metrics-server
+kubectl rollout status deployment/metrics-server -n kube-system --timeout=180s
+kubectl get apiservice v1beta1.metrics.k8s.io
+kubectl top nodes
+kubectl top pods -n default
+kubectl top pods -A --containers
+kubectl logs deployment/frontend --tail=100
+kubectl logs deployment/checkoutservice --tail=100
+kubectl get events -A --sort-by='.lastTimestamp'
+df -h
 ```
 
-La distribución entre Workers no está garantizada sin reglas de afinidad o topology spread. Si el Pod seleccionado por port-forward se elimina, volver a iniciar el túnel.
+Para evidenciar la operación, capturar las métricas en reposo y durante la prueba de carga. Metrics Server no almacena series históricas ni mide tráfico o disco; `df -h` muestra el disco del anfitrión. Prometheus y Grafana son una ampliación propuesta para series temporales y dashboards, no una instalación confirmada. Los comandos anteriores son un procedimiento de habilitación y validación, no resultados medidos.
+
+### 10.2 Escalabilidad horizontal (Unidad 2)
+
+Kubernetes permite aumentar o reducir réplicas de servicios stateless sin modificar el código. Se propone iniciar con frontend de 1 a 2 réplicas, validar disponibilidad y ubicación, y posteriormente usar HPA. No se replica Redis mediante un simple aumento de réplicas porque se generarían instancias independientes con datos inconsistentes.
+
+```bash
+minikube addons enable metrics-server
+kubectl top nodes
+kubectl top pods -n default
+kubectl scale deployment frontend --replicas=2
+kubectl rollout status deployment/frontend
+kubectl get pods -l app=frontend -o wide
+```
+
+HPA propuesto: mínimo 2, máximo 4, objetivo CPU 70% de los requests. Ejecutar únicamente después de verificar métricas disponibles y requests de CPU definidos:
+
+Guardar como `hpa.yaml`:
+
+```yaml
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: frontend
+  namespace: default
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: frontend
+  minReplicas: 2
+  maxReplicas: 4
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+```
+
+```bash
+kubectl apply -f hpa.yaml
+kubectl get hpa
+kubectl describe hpa frontend
+kubectl get hpa -w
+```
+
+La prueba consiste en aumentar gradualmente el tráfico con el generador de carga y registrar CPU, réplicas deseadas y disponibles. El HPA no agrega nodos y puede quedar limitado por la capacidad de la VM. Para volver al escenario inicial, eliminar el HPA antes de escalar manualmente a una réplica. El port-forward selecciona un Pod y no sirve como prueba de balanceo entre réplicas; usar el Service desde dentro del clúster.
+
+### 10.3 Escalabilidad vertical
+
+Consiste en ajustar CPU y memoria de un contenedor según métricas y eventos. Como ejemplo de laboratorio, aumentar frontend a requests de 100m CPU y 128 MiB RAM, límites de 500m CPU y 256 MiB RAM, previa comprobación de capacidad y configuración original. Es un valor propuesto, no una medición ni un ajuste ya aplicado.
+
+```bash
+kubectl get deployment frontend -o jsonpath='{.spec.template.spec.containers[*].resources}'
+kubectl set resources deployment/frontend --containers=server --requests=cpu=100m,memory=128Mi --limits=cpu=500m,memory=256Mi
+kubectl rollout status deployment/frontend
+kubectl top pods -l app=frontend
+```
+
+Confirmar el nombre del contenedor antes de ejecutar. El cambio genera un rollout. No se ha instalado VPA; se demuestra escalabilidad vertical manual. Si se usa HPA por CPU, ajustar requests altera su referencia de utilización y se deben reevaluar sus umbrales.
+
+### 10.4 Scheduling y distribución entre Workers
+
+El scheduler asigna Pods según recursos solicitados, restricciones y disponibilidad. El Control Plane se reserva mediante taint NoSchedule; los Workers reciben las cargas de negocio. Para mejorar la distribución del frontend, incorporar en el manifiesto original del Deployment, bajo `spec.template.spec`:
+
+```yaml
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: kubernetes.io/hostname
+    whenUnsatisfiable: ScheduleAnyway
+    labelSelector:
+      matchLabels:
+        app: frontend
+```
+
+Aplicar el manifiesto actualizado y verificar `kubectl get pods -l app=frontend -o wide`. ScheduleAnyway favorece la distribución, pero no la garantiza si faltan recursos. Una política estricta DoNotSchedule puede dejar Pods pendientes. El diseño no supone alta disponibilidad física: los dos Workers comparten la misma VM.
+
+### 10.5 Evidencias de aceptación
+
+| Capacidad | Evidencia requerida | Estado |
+|---|---|---|
+| Dimensionamiento | Allocatable, requests/limits, métricas | Diseño documentado; medición pendiente |
+| Tráfico | Usuarios, RPS, volumen y latencia medidos | Estimación documentada; prueba pendiente |
+| Modelo cloud | Justificación de Minikube y límites | Documentado |
+| Monitoreo | Metrics Server y capturas de CPU/RAM | Procedimiento documentado; validar ejecución |
+| Estado de aplicación | Redis y flujo del carrito | Componente desplegado; verificar datos |
+| Almacenamiento | Redis y volumen temporal | Efímero por diseño; verificar manifiesto |
+| Escalabilidad horizontal | Réplicas y HPA bajo carga | Procedimiento; prueba pendiente |
+| Escalabilidad vertical | Recursos antes/después y métricas | Procedimiento; prueba pendiente |
+| Scheduling | Pods por Worker y restricciones | Multinodo desplegado; distribución de réplicas pendiente |
 
 ## 11. Operación y resolución de incidencias
 
@@ -275,15 +438,18 @@ La arquitectura objetivo es una propuesta, no una implementación realizada. Req
 ```text
 online-boutique/
 ├── README.md
-├── k8s/
-│   └── kubernetes-manifests.yaml
+├── LICENSE
+├── src/                       # Código fuente y Dockerfiles
+├── release/
+│   └── deploy.yaml
 ├── docs/
 │   ├── arquitectura/          # Diagramas PNG y SVG
+│   ├── img/                   # Vista de la aplicación
 │   └── evidencias/
 └── .gitignore
 ```
 
-Agregar como evidencias capturas de los tres nodos Ready, Pods de Calico, Deployments disponibles, acceso al frontend, carrito y checkout. No incluir tokens, credenciales ni archivos kubeconfig en Git. Esta estructura es una recomendación; este README no incluye los manifiestos descargados ni capturas reales.
+Agregar como evidencias capturas de los tres nodos Ready, Pods de Calico, Deployments disponibles, acceso al frontend, carrito y checkout. No incluir tokens, credenciales ni archivos kubeconfig en Git. Esta estructura es una recomendación; este paquete de documentación no reemplaza los manifiestos ni el código fuente del repositorio.
 
 ## 15. Referencias
 
@@ -293,6 +459,10 @@ Agregar como evidencias capturas de los tres nodos Ready, Pods de Calico, Deploy
 - [Kubernetes: port-forward](https://kubernetes.io/docs/reference/kubectl/generated/kubectl_port-forward/)
 - [Google Cloud Shell](https://cloud.google.com/shell/docs)
 - [Calico](https://docs.tigera.io/calico/latest/about/)
+- [Kubernetes: HPA](https://kubernetes.io/docs/tasks/run-application/horizontal-pod-autoscale/)
+- [Kubernetes: distribución topológica](https://kubernetes.io/docs/concepts/scheduling-eviction/topology-spread-constraints/)
+- [Kubernetes: volúmenes persistentes](https://kubernetes.io/docs/concepts/storage/persistent-volumes/)
+- [Redis: persistencia](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/)
 
 ## 16. Conclusión
 
