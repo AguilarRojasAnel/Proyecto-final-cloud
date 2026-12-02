@@ -27,7 +27,7 @@ Desplegamos la aplicación en Minikube desde Google Cloud Shell. Creamos un nodo
 
 *Imágenes de referencia de Online Boutique, proyecto de Google Cloud.*
 
-## 3. Arquitectura de infraestructura 
+## 3. Arquitectura de infraestructura (HLD)
 
 ![Infraestructura](docs/arquitectura/01-infraestructura.png)
 
@@ -41,24 +41,28 @@ Desplegamos la aplicación en Minikube desde Google Cloud Shell. Creamos un nodo
 
 ### 4.1 Componentes funcionales
 
-| Componente | Responsabilidad | Puerto estándar del Service |
-|---|---|---:|
-| frontend | Interfaz web | 80 |
-| adservice | Publicidad | 9555 |
-| cartservice | Gestión del carrito | 7070 |
-| checkoutservice | Orquestación de pedidos | 5050 |
-| currencyservice | Conversión de monedas | 7000 |
-| emailservice | Simulación de correo | 5000 |
-| paymentservice | Simulación de pagos | 50051 |
-| productcatalogservice | Catálogo de productos | 3550 |
-| recommendationservice | Recomendaciones | 8080 |
-| shippingservice | Cálculo y simulación de envíos | 50051 |
-| redis-cart | Datos del carrito | 6379 |
-| loadgenerator | Generación de tráfico de prueba | No requiere Service |
+Los microservicios se comunican mediante gRPC. Las definiciones de Protocol Buffers (`.proto`), que describen los mensajes y las operaciones de cada servicio, se encuentran en el [directorio `./protos` del proyecto original](https://github.com/GoogleCloudPlatform/microservices-demo/blob/main/protos).
 
-Podemos consultar los puertos con `kubectl get svc -n default`. En el caso de emailservice, el Service recibe las conexiones por el puerto 5000 y las dirige al puerto 8080 del contenedor.
+| Servicio | Lenguaje | Descripción | Puerto del Service |
+|---|---|---|---:|
+| [frontend](https://github.com/GoogleCloudPlatform/microservices-demo/blob/main/src/frontend) | Go | Expone un servidor HTTP que muestra la tienda. No requiere registro ni inicio de sesión y genera automáticamente un identificador de sesión para cada usuario. | 80 |
+| [cartservice](https://github.com/GoogleCloudPlatform/microservices-demo/blob/main/src/cartservice) | C# | Guarda los productos del carrito de compras del usuario en Redis y permite recuperarlos cuando se necesitan. | 7070 |
+| [productcatalogservice](https://github.com/GoogleCloudPlatform/microservices-demo/blob/main/src/productcatalogservice) | Go | Obtiene la lista de productos desde un archivo JSON. Permite buscar productos y consultar la información individual de cada uno. | 3550 |
+| [currencyservice](https://github.com/GoogleCloudPlatform/microservices-demo/blob/main/src/currencyservice) | Node.js | Convierte importes entre distintas monedas utilizando tasas del Banco Central Europeo. Es el servicio que recibe más solicitudes por segundo según la descripción original. | 7000 |
+| [paymentservice](https://github.com/GoogleCloudPlatform/microservices-demo/blob/main/src/paymentservice) | Node.js | Simula el cobro con tarjeta por el importe indicado y devuelve un identificador de transacción. | 50051 |
+| [shippingservice](https://github.com/GoogleCloudPlatform/microservices-demo/blob/main/src/shippingservice) | Go | Calcula el costo de envío según los productos del carrito y simula el despacho a la dirección indicada. | 50051 |
+| [emailservice](https://github.com/GoogleCloudPlatform/microservices-demo/blob/main/src/emailservice) | Python | Simula el envío de un correo electrónico al usuario para confirmar su pedido. | 5000 |
+| [checkoutservice](https://github.com/GoogleCloudPlatform/microservices-demo/blob/main/src/checkoutservice) | Go | Recupera los productos del carrito, prepara el pedido y coordina el pago, el envío y la notificación por correo. | 5050 |
+| [recommendationservice](https://github.com/GoogleCloudPlatform/microservices-demo/blob/main/src/recommendationservice) | Python | Recomienda otros productos teniendo en cuenta los artículos que el usuario tiene en su carrito. | 8080 |
+| [adservice](https://github.com/GoogleCloudPlatform/microservices-demo/blob/main/src/adservice) | Java | Muestra anuncios de texto relacionados con las palabras de contexto que recibe. | 9555 |
+| [loadgenerator](https://github.com/GoogleCloudPlatform/microservices-demo/blob/main/src/loadgenerator) | Python / Locust | Envía solicitudes continuamente al frontend para simular el comportamiento de usuarios que navegan y realizan compras en la tienda. | No requiere Service |
+| redis-cart | Redis | Almacena en memoria los datos del carrito de compras. | 6379 |
 
-## 5. Diseño técnico 
+*Fuente: descripción de los servicios de Online Boutique, adaptada al español.*
+
+Los puertos se pueden consultar con `kubectl get svc -n default`. En emailservice, el Service utiliza el puerto 5000 y dirige las solicitudes al puerto 8080 del contenedor.
+
+## 5. Diseño técnico (LLD)
 
 | Dominio | Implementación |
 |---|---|
@@ -198,6 +202,18 @@ kubectl wait --for=condition=Ready node --all --timeout=300s
 Con el taint `NoSchedule` evitamos que se asignen nuevos Pods de aplicación al Control Plane si no tienen la toleration correspondiente. Los Pods que ya se están ejecutando no se eliminan.
 
 ## 8. Despliegue de Online Boutique
+
+### 8.1 Contenedorización y Dockerfiles
+
+El código fuente y los Dockerfiles de los microservicios se encuentran en el directorio [`src/`](./src/). Cada servicio tiene su propia carpeta, donde se puede consultar su código y la configuración del contenedor.
+
+Para listar las rutas de los Dockerfiles desde la raíz del repositorio:
+
+```bash
+find src -type f -name Dockerfile
+```
+
+### 8.2 Aplicación del manifiesto
 
 Desde la raíz del repositorio desplegamos los microservicios con `release/deploy.yaml`. En este archivo deben estar incluidos los tiempos de las probes de emailservice y recommendationservice para evitar los reinicios que encontramos durante el despliegue.
 
@@ -350,10 +366,25 @@ Después de aplicar el manifiesto revisamos la ubicación de las réplicas con `
 
 - ServiceAccounts por workload según los manifiestos de la aplicación.
 - Acceso externo temporal a través de Cloud Shell, sin publicar directamente los servicios internos.
-- Calico permite configurar NetworkPolicies para controlar la comunicación entre Pods. Las reglas restrictivas aún no se han validado.
+- Calico proporciona la conectividad entre Pods y permite aplicar NetworkPolicies. Actualmente no hemos implementado ni probado políticas restrictivas.
 - Las probes permiten detectar fallos y retirar Pods no disponibles de los endpoints.
 - Consultamos los logs y eventos mediante kubectl, sin una plataforma centralizada.
 - El despliegue no contempla mTLS interno, gestión externa de secretos ni backups de Redis. La disponibilidad depende de una sola VM.
+
+### 11.1 Firewall y seguridad de red por capas
+
+En este despliegue no configuramos un firewall independiente para cada contenedor ni reglas de firewall de una VPC propia. Minikube se ejecuta dentro de Cloud Shell, cuya infraestructura administra Google. El acceso a la tienda se realiza mediante port-forward y los servicios internos no se publican directamente en Internet.
+
+Como buena práctica, la seguridad puede distribuirse entre diferentes capas. Las NetworkPolicies controlan la comunicación entre Pods dentro de Kubernetes, mientras que las reglas de firewall en la red superior (por ejemplo, una VPC de Google Cloud) restringen el tráfico hacia la infraestructura. Ambos mecanismos son complementarios; uno no reemplaza al otro.
+
+| Capa | Control de seguridad | Estado |
+|---|---|---|
+| Contenedores | Puertos de aplicación y configuración de los workloads | Según los manifiestos |
+| Kubernetes | Services y NetworkPolicies mediante Calico | Services desplegados; políticas propuestas |
+| Infraestructura cloud | Firewall de VPC y segmentación de subredes | Propuesta para una infraestructura dedicada |
+| Acceso web | Web Preview y port-forward | Utilizado en Cloud Shell |
+
+Por ejemplo, una política de red podría permitir que solamente `cartservice` acceda a `redis-cart` por TCP 6379. En una futura implementación con VPC propia, complementaríamos este control con subredes privadas para los workloads y reglas de firewall que permitan únicamente el tráfico necesario. Estas medidas son propuestas de seguridad, no configuraciones que ya hayamos aplicado.
 
 ## 12. Posible implementación en GKE
 
