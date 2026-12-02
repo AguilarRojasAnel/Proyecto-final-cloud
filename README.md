@@ -397,23 +397,6 @@ kubectl top pods -l app=frontend
 
 Antes de ejecutar el comando verificamos que el contenedor se llama `server`. Kubernetes reemplazará los Pods con los nuevos recursos. Haremos este ajuste de forma manual, sin instalar VPA. Si HPA está activo, debemos tener en cuenta que el nuevo request de CPU cambia el cálculo del porcentaje de utilización.
 
-### 10.4 Scheduling y distribución entre Workers
-
-Kube-scheduler decide en qué nodo ejecutar cada Pod según los recursos disponibles y las restricciones configuradas. Con el taint `NoSchedule` reservamos el Control Plane para la administración. Para distribuir mejor las réplicas del frontend entre ambos Workers podemos agregar esta configuración en `spec.template.spec` del Deployment:
-
-```yaml
-topologySpreadConstraints:
-  - maxSkew: 1
-    topologyKey: kubernetes.io/hostname
-    whenUnsatisfiable: ScheduleAnyway
-    labelSelector:
-      matchLabels:
-        app: frontend
-```
-
-Después de aplicar el manifiesto revisamos la ubicación de las réplicas con `kubectl get pods -l app=frontend -o wide`. Con `ScheduleAnyway`, Kubernetes intenta repartir los Pods entre los nodos, pero puede colocarlos en el mismo Worker si no hay capacidad suficiente en el otro.
-
-
 ## 11. Seguridad, disponibilidad y observabilidad
 
 - ServiceAccounts por workload según los manifiestos de la aplicación.
