@@ -345,20 +345,6 @@ topologySpreadConstraints:
 
 Después de aplicar el manifiesto, podemos revisar la ubicación de las réplicas con `kubectl get pods -l app=frontend -o wide`. La opción ScheduleAnyway favorece la distribución, pero permite ejecutar Pods en el mismo nodo si no hay recursos suficientes en el otro.
 
-### 10.5 Evidencias de las pruebas
-
-| Capacidad | Evidencia requerida | Estado |
-|---|---|---|
-| Dimensionamiento | Allocatable, requests/limits, métricas | Diseño documentado; medición pendiente |
-| Tráfico | Usuarios, RPS, volumen y latencia medidos | Estimación documentada; prueba pendiente |
-| Modelo cloud | Justificación de Minikube y límites | Documentado |
-| Monitoreo | Metrics Server y capturas de CPU/RAM | Procedimiento documentado; validar ejecución |
-| Estado de aplicación | Redis y flujo del carrito | Componente desplegado; verificar datos |
-| Almacenamiento | Redis y volumen temporal | Efímero por diseño; verificar manifiesto |
-| Escalabilidad horizontal | Réplicas y HPA bajo carga | Procedimiento; prueba pendiente |
-| Escalabilidad vertical | Recursos antes/después y métricas | Procedimiento; prueba pendiente |
-| Scheduling | Pods por Worker y restricciones | Multinodo desplegado; distribución de réplicas pendiente |
-
 ## 11. Operación y resolución de incidencias
 
 ### Nodos NotReady / CNI uninitialized
