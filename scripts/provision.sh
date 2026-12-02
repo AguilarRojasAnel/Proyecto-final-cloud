@@ -74,6 +74,7 @@ section "2. APROVISIONANDO MINIKUBE"
 minikube start \
     -p "$PROFILE" \
     --driver=docker \
+    --container-runtime=docker \
     --nodes=2 \
     --cpus="$NODE_CPUS" \
     --memory="$NODE_MEMORY" \
@@ -85,23 +86,35 @@ k wait \
     node --all \
     --timeout=300s
 
+# Validar que existan exactamente dos nodos
+
+NODE_COUNT=$(k get nodes --no-headers | wc -l)
+
+if [ "$NODE_COUNT" -ne 2 ]; then
+    echo "ERROR: Se esperaban 2 nodos, pero existen $NODE_COUNT"
+    echo "Revisar el perfil existente de Minikube."
+    exit 1
+fi
+
 # ==================================================
 # 3. CONFIGURACIÓN DE LOS NODOS
 # ==================================================
 
-section "3. CONFIGURANDO CONTROL PLANE Y WORKERS"
+section "3. CONFIGURANDO CONTROL PLANE Y WORKER"
 
 k label node minikube-m02 \
     node-role.kubernetes.io/worker= \
     --overwrite
 
-k label node minikube-m03 \
-    node-role.kubernetes.io/worker= \
-    --overwrite
+# Permitir workloads en el Control Plane
 
 k taint node minikube \
-    node-role.kubernetes.io/control-plane=:NoSchedule \
-    --overwrite
+    node-role.kubernetes.io/control-plane:NoSchedule- \
+    2>/dev/null || true
+
+k taint node minikube \
+    node-role.kubernetes.io/master:NoSchedule- \
+    2>/dev/null || true
 
 echo "Validando nodos:"
 
@@ -212,7 +225,8 @@ start_forward() {
 
     echo "Configurando acceso a $name"
 
-    # Detener un port-forward anterior del mismo servicio
+    # Detener port-forward anterior
+
     if [ -f "$pid_file" ]; then
 
         local old_pid
@@ -234,6 +248,7 @@ start_forward() {
     fi
 
     # Iniciar port-forward en segundo plano
+
     nohup kubectl \
         --context="$PROFILE" \
         -n "$namespace" \
@@ -343,6 +358,10 @@ echo "CONSUMO DE PODS:"
 k top pods -A || true
 
 echo ""
+echo "ALMACENAMIENTO DISPONIBLE:"
+df -h /
+
+echo ""
 echo "RELEASES HELM:"
 helm list --kube-context "$PROFILE" -n monitoring
 
@@ -360,11 +379,12 @@ cat <<'ACCESS'
 
 INFRAESTRUCTURA
 -----------------------------------------------
-Control Plane : minikube
-Worker 01     : minikube-m02
-Worker 02     : minikube-m03
-CNI           : Calico
-Runtime       : Docker
+Total de nodos : 2
+Control Plane  : minikube
+Worker         : minikube-m02
+CNI            : Calico
+Runtime        : Docker
+Scheduling     : Habilitado en ambos nodos
 
 APLICACIONES
 -----------------------------------------------
