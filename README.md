@@ -345,49 +345,8 @@ topologySpreadConstraints:
 
 Después de aplicar el manifiesto, podemos revisar la ubicación de las réplicas con `kubectl get pods -l app=frontend -o wide`. La opción ScheduleAnyway favorece la distribución, pero permite ejecutar Pods en el mismo nodo si no hay recursos suficientes en el otro.
 
-## 11. Operación y resolución de incidencias
 
-### Nodos NotReady / CNI uninitialized
-
-```bash
-kubectl describe node minikube-m02
-kubectl get ds -A
-kubectl get pods -n kube-system -o wide
-minikube ssh -n minikube-m02 -- 'sudo ls -la /etc/cni/net.d/'
-```
-
-Al agregar los Workers al primer clúster encontramos el error `NetworkPluginNotReady`. El problema se resolvió al recrear Minikube con tres nodos y Calico. Si se necesita repetir este procedimiento, primero se deben guardar los manifiestos y los datos necesarios, porque eliminar el clúster borra sus recursos.
-
-### CrashLoopBackOff / probes
-
-```bash
-kubectl logs deployment/recommendationservice --previous -n default
-kubectl describe pod -l app=recommendationservice -n default
-kubectl get events -n default --sort-by='.lastTimestamp' | tail -30
-free -h
-docker stats --no-stream
-```
-
-Durante el despliegue, emailservice y recommendationservice presentaron reinicios debido a que las sondas gRPC agotaban el tiempo de espera de un segundo. Para revisar un problema similar podemos consultar los eventos y los logs anteriores. El código 137 no siempre indica falta de memoria; en este caso los eventos mostraron fallos de livenessProbe.
-
-### Detener, iniciar y eliminar
-
-```bash
-minikube stop
-minikube start
-kubectl get nodes
-kubectl get pods -A
-```
-
-Podemos detener Minikube y volver a iniciarlo mientras la VM siga disponible. Cloud Shell puede eliminar esa VM al terminar la sesión, por eso guardamos los manifiestos y la documentación en GitHub. Estos archivos permiten reconstruir el entorno, pero no recuperan los datos del carrito.
-
-Para eliminar el clúster definitivamente (destructivo):
-
-```bash
-minikube delete
-```
-
-## 12. Seguridad, disponibilidad y observabilidad
+## 11. Seguridad, disponibilidad y observabilidad
 
 - ServiceAccounts por workload según los manifiestos de la aplicación.
 - Acceso externo temporal a través de Cloud Shell, sin publicar directamente los servicios internos.
@@ -396,7 +355,7 @@ minikube delete
 - Logs y eventos mediante kubectl; no se ha implementado una plataforma centralizada de observabilidad.
 - No se afirma cifrado mTLS interno, gestión externa de secretos, respaldo de Redis o alta disponibilidad productiva.
 
-## 13. Posible implementación en GKE
+## 12. Posible implementación en GKE
 
 | Capacidad | AS-IS: laboratorio | TO-BE: propuesta productiva |
 |---|---|---|
@@ -416,7 +375,7 @@ minikube delete
 
 Antes de llevar la aplicación a producción sería necesario revisar los costos, la seguridad y los requisitos de disponibilidad.
 
-## 14. Organización del repositorio
+## 13. Organización del repositorio
 
 ```text
 online-boutique/
@@ -434,7 +393,7 @@ online-boutique/
 
 En `docs/evidencias` podemos guardar las capturas de los nodos, los Pods, Calico y las pruebas de compra. No debemos subir credenciales, tokens ni kubeconfig al repositorio.
 
-## 15. Referencias
+## 14. Referencias
 
 - [Google Online Boutique v0.10.7](https://github.com/GoogleCloudPlatform/microservices-demo/tree/v0.10.7)
 - [Minikube: clúster multinodo](https://minikube.sigs.k8s.io/docs/tutorials/multi_node/)
@@ -447,6 +406,6 @@ En `docs/evidencias` podemos guardar las capturas de los nodos, los Pods, Calico
 - [Kubernetes: volúmenes persistentes](https://kubernetes.io/docs/concepts/storage/persistent-volumes/)
 - [Redis: persistencia](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/)
 
-## 16. Conclusión
+## 15. Conclusión
 
 Con este proyecto pudimos trabajar con una aplicación distribuida en Kubernetes y conocer cómo se conectan sus servicios. Minikube nos permitió realizar las pruebas sin contratar infraestructura dedicada. También identificamos problemas de red y de sondas de salud durante el despliegue. Las pruebas de monitoreo y escalabilidad descritas permiten continuar la evaluación del laboratorio. Para una tienda en producción necesitaríamos una infraestructura independiente por nodo, almacenamiento persistente y medidas adicionales de seguridad y recuperación.
