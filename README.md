@@ -27,7 +27,7 @@ Desplegamos la aplicación en Minikube desde Google Cloud Shell. Creamos un nodo
 
 *Imágenes de referencia de Online Boutique, proyecto de Google Cloud.*
 
-## 3. Arquitectura de infraestructura (HLD)
+## 3. Arquitectura de infraestructura
 
 ![Infraestructura](docs/arquitectura/01-infraestructura.png)
 
@@ -62,7 +62,7 @@ Los microservicios se comunican mediante gRPC. Las definiciones de Protocol Buff
 
 Los puertos se pueden consultar con `kubectl get svc -n default`. En emailservice, el Service utiliza el puerto 5000 y dirige las solicitudes al puerto 8080 del contenedor.
 
-## 5. Diseño técnico (LLD)
+## 5. Diseño técnico
 
 | Dominio | Implementación |
 |---|---|
